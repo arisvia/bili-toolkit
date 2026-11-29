@@ -33,6 +33,7 @@ export const TEXT = {
     endpoint: '来源',
     officialCdn: '官源 CDN',
     pcdn: 'PCDN',
+    maxAvailable: (q) => `可切 ${q}`,
     reloadBanner: '设置已更新，重载播放流生效',
     reloadNow: '立即重载'
   },

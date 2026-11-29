@@ -848,6 +848,145 @@ console.log('\n[15] 音频避杜比、指定官源镜像（ali/cos/hw）与实�
   );
 }
 
+console.log('\n[16] 当前播放信息与播放器实时状态同步（避免与 B 站统计面板不一致）');
+{
+  const ctx = makeContext();
+  const logMod = await loadPlainModule(ctx, 'src/core/log.js');
+
+  check('inferCodecFromMime 识别 AV1', logMod.inferCodecFromMime('video/mp4; codecs="av01.0.08M.08"') === 13);
+  check(
+    'inferCodecFromMime 识别 HEVC',
+    logMod.inferCodecFromMime('video/mp4; codecs="hev1.1.6.L120.90"') === 12
+  );
+  check('inferCodecFromMime 识别 AVC', logMod.inferCodecFromMime('video/mp4; codecs="avc1.640028"') === 7);
+  check('inferCodecFromMime 未知返回 null', logMod.inferCodecFromMime('') === null);
+
+  // 场景 A：playurl 含 4K(AVC 6.7M / HEVC 4.2M) 与 1080P(AV1 539k / AVC 1.5M)
+  const summary = {
+    quality: 120,
+    audioStreams: 3,
+    audioLabel: '192K',
+    cdnHost: 'cn-hbyc-ct-01-01',
+    cdnScore: 1,
+    formats: [120, 116, 80, 64, 32, 16],
+    videoStreams: [
+      {
+        id: 120,
+        codec: 12,
+        bandwidth: 4200000,
+        width: 3840,
+        height: 2160,
+        cdnHost: 'upos-mirrorcos',
+        cdnScore: 0
+      },
+      {
+        id: 120,
+        codec: 7,
+        bandwidth: 6700000,
+        width: 3840,
+        height: 2160,
+        cdnHost: 'cn-hbyc-ct-01-01',
+        cdnScore: 1
+      },
+      {
+        id: 80,
+        codec: 13,
+        bandwidth: 539000,
+        width: 1920,
+        height: 1080,
+        cdnHost: 'cn-hbyc-ct-01-01',
+        cdnScore: 1
+      },
+      {
+        id: 80,
+        codec: 7,
+        bandwidth: 1500000,
+        width: 1920,
+        height: 1080,
+        cdnHost: 'cn-hbyc-ct-01-01',
+        cdnScore: 1
+      }
+    ]
+  };
+  logMod.setCurrentMedia('ugc_wbi', summary, false);
+  check(
+    'setCurrentMedia 按顺序取首条匹配流而非盲选最大码率 AVC',
+    logMod.stats.current.quality === 120 &&
+      logMod.stats.current.maxQuality === 120 &&
+      logMod.stats.current.codec === 12 &&
+      logMod.stats.current.kbps === 4200,
+    logMod.stats.current
+  );
+
+  // 场景 B：播放器实际选了 1080P AV1 539 Kbps（对应 B 站调试信息）
+  const live = logMod.resolveLiveMedia(logMod.stats.current, {
+    quality: 80,
+    width: 1920,
+    height: 1080,
+    codec: 13,
+    kbps: 539,
+    cdnHost: 'cn-hbyc-ct-01-01',
+    cdnScore: 1
+  });
+  check(
+    'resolveLiveMedia 与播放器实时统计对齐并保留可切 4K 提示',
+    live.quality === 80 &&
+      live.maxQuality === 120 &&
+      live.width === 1920 &&
+      live.height === 1080 &&
+      live.codec === 13 &&
+      live.kbps === 539 &&
+      live.cdnHost === 'cn-hbyc-ct-01-01',
+    live
+  );
+
+  // 场景 C：无 player API，仅 <video> 汇报 1920×1080 时兜底反推档位
+  const fallback = logMod.resolveLiveMedia(logMod.stats.current, {
+    quality: 0,
+    width: 1920,
+    height: 1080,
+    codec: null,
+    kbps: 0,
+    cdnHost: '',
+    cdnScore: null
+  });
+  check(
+    '仅凭 <video> 分辨率兜底反推到 1080P 且保留 maxQuality=120',
+    fallback.quality === 80 && fallback.maxQuality === 120 && fallback.codec === 13 && fallback.kbps === 539,
+    fallback
+  );
+
+  // 场景 D：readPlayerSnapshot 读取 unsafeWindow.player + <video> + describeCurrent 输出
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ nowQ: 80 }),
+      getMediaInfo: () => ({
+        mimeType: 'video/mp4; codecs="av01.0.08M.08"',
+        videoDataRate: 539,
+        videoHost: 'cn-hbyc-ct-01-01.bilivideo.com'
+      })
+    }
+  };
+  ctx.document.querySelector = () => ({ videoWidth: 1920, videoHeight: 1080 });
+  const snap = logMod.readPlayerSnapshot();
+  check(
+    'readPlayerSnapshot 正确提取 player 与 video 状态',
+    snap.quality === 80 &&
+      snap.codec === 13 &&
+      snap.kbps === 539 &&
+      snap.width === 1920 &&
+      snap.height === 1080 &&
+      snap.cdnHost === 'cn-hbyc-ct-01-01',
+    snap
+  );
+  const desc = logMod.describeCurrent();
+  check(
+    'describeCurrent 输出真实播放画质与可切 4K',
+    desc.includes('1080P') && desc.includes('(可切4K)') && desc.includes('AV1') && desc.includes('539kbps'),
+    desc
+  );
+}
+
 console.log('');
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);

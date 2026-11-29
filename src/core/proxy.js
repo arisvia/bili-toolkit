@@ -70,14 +70,18 @@ export function summarize(text) {
     if (src.dash && Array.isArray(src.dash.video)) {
       for (const v of src.dash.video) {
         if (!v) continue;
-        if (!primaryUrl) primaryUrl = v.baseUrl || v.base_url || '';
+        const vUrl = v.baseUrl || v.base_url || '';
+        if (!primaryUrl && vUrl) primaryUrl = vUrl;
+        const vCdn = shortCdnHost(vUrl);
         videoStreams.push({
           id: v.id,
           codec: v.codecid,
           bandwidth: v.bandwidth,
           width: v.width,
           height: v.height,
-          frameRate: v.frameRate || v.frame_rate
+          frameRate: v.frameRate || v.frame_rate,
+          cdnHost: vCdn.host,
+          cdnScore: vCdn.score
         });
       }
     }
