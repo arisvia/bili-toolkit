@@ -60,18 +60,26 @@ function sortAudioList(list) {
 }
 
 /**
- * 1. 对同一 DASH 响应内的 audio / dolby.audio 流按码率与音质规格降序重排。
+ * 1. 按音频策略处理音轨：hi（默认高码率优先）/ auto（原样）/ nodolby（移除杜比音轨防部分设备无声）。
  * 2. 在保持分辨率档位原始先后顺序的前提下，按用户编码偏好对同一分辨率内的视频流重排。
  * @returns {boolean} 是否发生实际顺序变动
  */
-export function reorderStreams(root, codecPref = 'auto') {
+export function reorderStreams(root, codecPref = 'auto', audioPref = 'hi') {
   const src = resolveMediaContainer(root);
   const dash = src && src.dash;
   if (!dash) return false;
 
   let changed = false;
-  if (sortAudioList(dash.audio)) changed = true;
-  if (dash.dolby && sortAudioList(dash.dolby.audio)) changed = true;
+  if (audioPref === 'nodolby') {
+    if (dash.dolby && ((Array.isArray(dash.dolby.audio) && dash.dolby.audio.length) || dash.dolby.type)) {
+      delete dash.dolby;
+      changed = true;
+    }
+    if (sortAudioList(dash.audio)) changed = true;
+  } else if (audioPref !== 'auto') {
+    if (sortAudioList(dash.audio)) changed = true;
+    if (dash.dolby && sortAudioList(dash.dolby.audio)) changed = true;
+  }
 
   const preset = CODEC_PRESETS[codecPref];
   const pri = preset && Array.isArray(preset.priority) ? preset.priority : [];
@@ -109,13 +117,20 @@ export function reorderStreams(root, codecPref = 'auto') {
   return changed;
 }
 
+const CDN_MIRROR_PATTERNS = {
+  ali: /mirrorali/i,
+  cos: /mirrorcos/i,
+  hw: /mirrorhw/i
+};
+
 /**
  * 给媒体流 URL 打优先级分（数值越小越优先）：
+ *  -1: 命中用户指定的官源镜像（ali / cos / hw）
  *   0: 官源 UPOS 镜像节点（upos-sz-mirror* / upos-hz-mirror* / cn-*.bilivideo.com 等）
  *   1: 其他常规 CDN（不含明显 PCDN 特征）
  *   2: 已知 PCDN / MCDN / 非常规高端口边缘节点
  */
-export function scoreCdnUrl(raw) {
+export function scoreCdnUrl(raw, cdnMode = 'auto') {
   if (typeof raw !== 'string' || !raw) return 9;
   let u;
   try {
@@ -136,10 +151,13 @@ export function scoreCdnUrl(raw) {
     /^upos-[a-z0-9-]+-mirror[a-z0-9-]*\.bilivideo\.com$/i.test(host) ||
     /^upos-[a-z0-9-]+\.bilivideo\.com$/i.test(host) ||
     /^cn-[a-z0-9-]+\.bilivideo\.com$/i.test(host);
-  return isOfficialUpos ? 0 : 1;
+  if (!isOfficialUpos) return 1;
+  const mirrorRe = typeof cdnMode === 'string' ? CDN_MIRROR_PATTERNS[cdnMode] : null;
+  if (mirrorRe && mirrorRe.test(host)) return -1;
+  return 0;
 }
 
-function reorderStreamUrls(item) {
+function reorderStreamUrls(item, cdnMode = 'auto') {
   if (!item || typeof item !== 'object') return false;
   const baseKey =
     typeof item.baseUrl === 'string'
@@ -170,7 +188,7 @@ function reorderStreamUrls(item) {
   if (all.length <= 1) return false;
 
   const ranked = all
-    .map((u, idx) => ({ u, idx, score: scoreCdnUrl(u) }))
+    .map((u, idx) => ({ u, idx, score: scoreCdnUrl(u, cdnMode) }))
     .sort((a, b) => (a.score !== b.score ? a.score - b.score : a.idx - b.idx))
     .map((x) => x.u);
 
@@ -194,7 +212,7 @@ function reorderStreamUrls(item) {
 }
 
 /** 优选官源 CDN，将 PCDN/MCDN 降权到备选末尾；返回被调整的流条目数 */
-export function reorderCdnUrls(root) {
+export function reorderCdnUrls(root, cdnMode = 'auto') {
   const src = resolveMediaContainer(root);
   if (!src) return 0;
   let changed = 0;
@@ -208,7 +226,7 @@ export function reorderCdnUrls(root) {
   if (Array.isArray(src.durl)) lists.push(src.durl);
   for (const list of lists) {
     for (const item of list) {
-      if (reorderStreamUrls(item)) changed++;
+      if (reorderStreamUrls(item, cdnMode)) changed++;
     }
   }
   return changed;
@@ -217,7 +235,7 @@ export function reorderCdnUrls(root) {
 /**
  * 统一的响应补丁入口。
  * @param {string} text 原始 JSON 文本
- * @param {{patchVip?:boolean, stripTrial?:boolean, region?:string, codec?:string, preferCdn?:boolean}} opts
+ * @param {{patchVip?:boolean, stripTrial?:boolean, region?:string, codec?:string, audio?:string, preferCdn?:boolean, cdnMode?:string}} opts
  * @returns {string}
  */
 export function patchJsonText(text, opts = {}) {
@@ -225,19 +243,43 @@ export function patchJsonText(text, opts = {}) {
   const stripTrial = opts.stripTrial === true;
   const region = opts.region || 'off';
   const codec = opts.codec || 'auto';
-  const preferCdn = opts.preferCdn === true;
-  const noTransform = !patchVip && !stripTrial && region === 'off' && codec === 'auto' && !preferCdn;
+  const audio = opts.audio || 'hi';
+  const cdnMode =
+    opts.cdnMode && opts.cdnMode !== 'off' ? opts.cdnMode : opts.preferCdn === true ? 'auto' : 'off';
+  const noTransform =
+    !patchVip && !stripTrial && region === 'off' && codec === 'auto' && cdnMode === 'off' && audio === 'auto';
   // 无任何显式改动且响应不含音轨数组时，直接原样返回（零 parse 开销且字节级一致）
-  if (noTransform && !text.includes('"audio"')) return text;
+  if (noTransform) return text;
+  if (
+    !patchVip &&
+    !stripTrial &&
+    region === 'off' &&
+    codec === 'auto' &&
+    cdnMode === 'off' &&
+    !text.includes('"audio"') &&
+    !text.includes('"dolby"')
+  ) {
+    return text;
+  }
   try {
     const o = JSON.parse(text);
     if (!o || typeof o !== 'object') return text;
     if (patchVip) patchVipFlags(o);
     if (stripTrial) stripTrialFlags(o);
     if (region !== 'off') patchRegion(o, region);
-    const reordered = reorderStreams(o, codec);
-    const cdnChanged = preferCdn ? reorderCdnUrls(o) > 0 : false;
-    if (noTransform && !reordered && !cdnChanged) return text;
+    const reordered = reorderStreams(o, codec, audio);
+    const cdnChanged = cdnMode !== 'off' ? reorderCdnUrls(o, cdnMode) > 0 : false;
+    if (
+      !patchVip &&
+      !stripTrial &&
+      region === 'off' &&
+      codec === 'auto' &&
+      cdnMode === 'off' &&
+      !reordered &&
+      !cdnChanged
+    ) {
+      return text;
+    }
     return JSON.stringify(o);
   } catch {
     return text;
@@ -257,7 +299,7 @@ export function extractMidFromNav(text) {
   return { mid: '', uname: '', face: '' };
 }
 
-/** 从 nav 响应里提取会员信息 */
+/** 从 nav 响应里提取会员信息（含到期时间戳 vipDueDate） */
 export function extractVipFromNav(text) {
   try {
     const o = JSON.parse(text);
@@ -265,10 +307,11 @@ export function extractVipFromNav(text) {
       const d = o.data;
       const status = typeof d.vipStatus === 'number' ? d.vipStatus : d.vip && d.vip.status;
       const type = typeof d.vipType === 'number' ? d.vipType : d.vip && d.vip.type;
-      return { vipStatus: status || 0, vipType: type || 0 };
+      const dueDate = Number(d.vipDueDate || (d.vip && d.vip.due_date) || 0) || 0;
+      return { vipStatus: status || 0, vipType: type || 0, vipDueDate: dueDate };
     }
   } catch {
     /* ignore */
   }
-  return { vipStatus: 0, vipType: 0 };
+  return { vipStatus: 0, vipType: 0, vipDueDate: 0 };
 }

@@ -177,8 +177,30 @@ import { createPrefetcher } from './prefetch.js';
       applyCfg(d.cfg);
     } else if (d.type === 'ping') {
       post({ type: 'pong', token: token, state: selfState() });
+    } else if (d.type === 'reloadPlayer') {
+      try {
+        const p = window.player;
+        if (p && typeof p.reload === 'function') {
+          p.reload();
+        } else if (p && typeof p.reloadMedia === 'function') {
+          p.reloadMedia();
+        } else {
+          location.reload();
+        }
+      } catch (e) {
+        try {
+          location.reload();
+        } catch (e2) {}
+      }
     }
   });
+
+  function reportPassiveMedia(url, body, epId) {
+    try {
+      if (!body) return;
+      post({ type: 'passiveMedia', token: token, url: url || '', body: body, epId: epId || 'passive' });
+    } catch (e) {}
+  }
 
   /* ---------------- SSR 处理 ---------------- */
 
@@ -195,9 +217,15 @@ import { createPrefetcher } from './prefetch.js';
       },
       set(v) {
         playinfoValue = v;
+        if (!hidePlayinfo && v && typeof v === 'object') {
+          reportPassiveMedia(location.href, v, 'ssr-playinfo');
+        }
       }
     });
     playinfoHooked = true;
+    if (!hidePlayinfo && playinfoValue && typeof playinfoValue === 'object') {
+      reportPassiveMedia(location.href, playinfoValue, 'ssr-playinfo');
+    }
   } catch (e) {}
 
   let hydrateValue;
@@ -322,6 +350,21 @@ import { createPrefetcher } from './prefetch.js';
           emulateXhr(self, res, st.url);
           return;
         }
+        if (typeof self.addEventListener === 'function') {
+          self.addEventListener('load', () => {
+            try {
+              if (self.status >= 200 && self.status < 300) {
+                const text =
+                  !self.responseType || self.responseType === 'text'
+                    ? self.responseText
+                    : self.responseType === 'json' && self.response
+                      ? self.response
+                      : '';
+                if (text) reportPassiveMedia(st.url, text, 'passthrough');
+              }
+            } catch (e) {}
+          });
+        }
         origSend.call(self, body);
       });
       return;
@@ -376,7 +419,18 @@ import { createPrefetcher } from './prefetch.js';
         body: serializeBody(init, input)
       }).then((res) => {
         if (res && !res.passthrough && res.body !== undefined) return makeResponse(res, url);
-        return origFetch.apply(self, args);
+        return origFetch.apply(self, args).then((resp) => {
+          try {
+            if (resp && resp.ok && typeof resp.clone === 'function') {
+              resp
+                .clone()
+                .text()
+                .then((t) => reportPassiveMedia(url, t, 'passthrough'))
+                .catch(() => {});
+            }
+          } catch (e) {}
+          return resp;
+        });
       });
     }
 

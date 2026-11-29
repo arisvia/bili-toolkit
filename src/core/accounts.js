@@ -53,6 +53,7 @@ function normalizeAccount(raw) {
     face: String(raw.face || ''),
     vipStatus: Number(raw.vipStatus) === 1 ? 1 : 0,
     vipType: Number(raw.vipType) || 0,
+    vipDueDate: Number(raw.vipDueDate) || 0,
     invalid: !!raw.invalid,
     checkedAt: Number(raw.checkedAt) || 0,
     addedAt: Number(raw.addedAt) || 0
@@ -230,6 +231,7 @@ export function addAccount(cookieInput, meta = {}) {
     face: meta.face || (sameCookie && existing.face) || '',
     vipStatus: sameCookie && meta.vipStatus === undefined ? existing.vipStatus : meta.vipStatus,
     vipType: sameCookie && meta.vipType === undefined ? existing.vipType : meta.vipType,
+    vipDueDate: sameCookie && meta.vipDueDate === undefined ? existing.vipDueDate : meta.vipDueDate,
     checkedAt: sameCookie ? existing.checkedAt : 0,
     addedAt: (existing && existing.addedAt) || Date.now()
   });
@@ -291,6 +293,7 @@ export function markProbed(id, info) {
   if (info.face) acc.face = String(info.face);
   acc.vipStatus = Number(info.vipStatus) === 1 ? 1 : 0;
   acc.vipType = Number(info.vipType) || 0;
+  if (info.vipDueDate !== undefined) acc.vipDueDate = Number(info.vipDueDate) || 0;
   acc.invalid = false;
   acc.checkedAt = Date.now();
   savePool(p);

@@ -750,6 +750,104 @@ console.log('\n[13] 归一化 cacheKey：prefetch 与带动态参数的真实请
   });
 }
 
+console.log('\n[14] 借用范围（全部 / 仅番剧 / 仅视频）按端点过滤');
+{
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.cookie', B_COOKIE);
+  ctx.GM_setValue('b.borrowScope', 'ogv');
+  replies.set('https://api.bilibili.com/ogv/player/playview', () => ({
+    text: JSON.stringify({ code: 0, data: { video_info: { quality: 120 } } })
+  }));
+  const api = await loadProxyModule(ctx);
+  const ugc = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1SCOPE&cid=1',
+    method: 'GET'
+  });
+  const ogv = await api.handleRequest({
+    url: 'https://api.bilibili.com/ogv/player/playview?ep_id=10&cid=20',
+    method: 'GET'
+  });
+  check('仅番剧模式下普通视频自动 passthrough', ugc.passthrough === true, ugc);
+  check('仅番剧模式下番剧正常走代理', ogv.passthrough === false, ogv);
+
+  ctx.GM_setValue('b.borrowScope', 'video');
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({ code: 0, data: { quality: 120 } })
+  }));
+  const ogv2 = await api.handleRequest({
+    url: 'https://api.bilibili.com/ogv/player/playview?ep_id=11&cid=21',
+    method: 'GET'
+  });
+  const ugc2 = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1SCOPE2&cid=2',
+    method: 'GET'
+  });
+  check('仅视频模式下番剧自动 passthrough', ogv2.passthrough === true, ogv2);
+  check('仅视频模式下普通视频正常走代理', ugc2.passthrough === false, ugc2);
+}
+
+console.log('\n[15] 音频避杜比、指定官源镜像（ali/cos/hw）与实时摘要 CDN/音轨提取');
+{
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.cookie', B_COOKIE);
+  ctx.GM_setValue('b.audioPref', 'nodolby');
+  ctx.GM_setValue('b.cdnMode', 'cos');
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({
+      code: 0,
+      data: {
+        quality: 120,
+        dash: {
+          video: [
+            {
+              id: 120,
+              codecid: 12,
+              bandwidth: 12000000,
+              baseUrl: 'https://xy123x.mcdn.bilivideo.cn:4480/pcdn.m4s',
+              backupUrl: [
+                'https://upos-sz-mirrorali.bilivideo.com/ali.m4s',
+                'https://upos-sz-mirrorcos.bilivideo.com/cos.m4s'
+              ]
+            }
+          ],
+          audio: [
+            { id: 30216, bandwidth: 64000, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/a64.m4s' },
+            { id: 30280, bandwidth: 192000, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/a192.m4s' }
+          ],
+          dolby: {
+            type: 1,
+            audio: [
+              { id: 30250, bandwidth: 320000, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/dolby.m4s' }
+            ]
+          }
+        }
+      }
+    })
+  }));
+  const api = await loadProxyModule(ctx);
+  const r = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1CDN&cid=99',
+    method: 'GET'
+  });
+  const body = JSON.parse(r.body);
+  check(
+    '指定腾讯镜像时 mirrorcos 排到首位',
+    body.data.dash.video[0].baseUrl.includes('mirrorcos'),
+    body.data.dash.video[0]
+  );
+  check('避杜比模式移除 dash.dolby', body.data.dash.dolby === undefined, body.data.dash.dolby);
+  check('普通音轨仍按高码率排序（192K 首位）', body.data.dash.audio[0].id === 30280, body.data.dash.audio);
+  check(
+    'summarize 提取出短 CDN 节点名与音轨规格',
+    r.summary.cdnHost === 'upos-mirrorcos' && r.summary.cdnScore <= 0 && r.summary.audioLabel === '192K',
+    r.summary
+  );
+}
+
 console.log('');
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);

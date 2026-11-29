@@ -365,6 +365,7 @@ export function overview() {
     face: a.face || '',
     mid: a.mid,
     vip: a.vipStatus === 1,
+    vipDueDate: Number(a.vipDueDate) || 0,
     invalid: !!a.invalid,
     checkedAt: a.checkedAt,
     stale: needsProbe(a),
@@ -486,6 +487,7 @@ export async function exportEncryptedBackup(password) {
     face: a.face,
     vipStatus: a.vipStatus,
     vipType: a.vipType,
+    vipDueDate: a.vipDueDate || 0,
     checkedAt: a.checkedAt
   }));
   const payload = {
@@ -493,13 +495,17 @@ export async function exportEncryptedBackup(password) {
     accounts,
     settings: {
       enabled: store.isEnabled(),
+      borrowScope: store.getBorrowScope(),
       patchUi: store.isPatchUi(),
       softLogout: store.isSoftLogout(),
       prefetch: store.isPrefetch(),
+      quickSwitch: store.isQuickSwitch(),
       quality: store.getQuality(),
       liveQn: store.getLiveQn(),
       region: store.getRegion(),
       codec: store.getCodec(),
+      audioPref: store.getAudioPref(),
+      cdnMode: store.getCdnMode(),
       preferCdn: store.isPreferCdn()
     }
   };
@@ -521,6 +527,7 @@ export async function importEncryptedBackup(rawText, password, opts = {}) {
       face: item.face || '',
       vipStatus: item.vipStatus || 0,
       vipType: item.vipType || 0,
+      vipDueDate: item.vipDueDate || 0,
       checkedAt: item.checkedAt || 0
     });
     if (!res.ok) continue;
@@ -530,14 +537,18 @@ export async function importEncryptedBackup(rawText, password, opts = {}) {
   if (opts.applySettings && payload.settings && typeof payload.settings === 'object') {
     const s = payload.settings;
     if (typeof s.enabled === 'boolean') store.setEnabled(s.enabled);
+    if (typeof s.borrowScope === 'string') store.setBorrowScope(s.borrowScope);
     if (typeof s.patchUi === 'boolean') store.setPatchUi(s.patchUi);
     if (typeof s.softLogout === 'boolean') store.setSoftLogout(s.softLogout);
     if (typeof s.prefetch === 'boolean') store.setPrefetch(s.prefetch);
+    if (typeof s.quickSwitch === 'boolean') store.setQuickSwitch(s.quickSwitch);
     if (typeof s.quality === 'string') store.setQuality(s.quality);
     if (typeof s.liveQn === 'string') store.setLiveQn(s.liveQn);
     if (typeof s.region === 'string') store.setRegion(s.region);
     if (typeof s.codec === 'string') store.setCodec(s.codec);
-    if (typeof s.preferCdn === 'boolean') store.setPreferCdn(s.preferCdn);
+    if (typeof s.audioPref === 'string') store.setAudioPref(s.audioPref);
+    if (typeof s.cdnMode === 'string') store.setCdnMode(s.cdnMode);
+    else if (typeof s.preferCdn === 'boolean') store.setPreferCdn(s.preferCdn);
   }
   syncLegacyMirror();
   afterSwitch();

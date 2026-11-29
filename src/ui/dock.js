@@ -3,10 +3,10 @@
  */
 import { store } from '../core/store.js';
 import { TEXT } from '../core/text.js';
-import { overview, switchLoginTo } from '../core/switcher.js';
+import { overview, switchLoginTo, useAsBorrowSource } from '../core/switcher.js';
 import { el } from './dom.js';
 
-export function createDockRenderer({ getRoot, getState, onToggleBorrow }) {
+export function createDockRenderer({ getRoot, getState, onToggleBorrow, onBorrowChanged }) {
   let lastTrayFingerprint = '';
 
   function renderDockTray() {
@@ -18,7 +18,9 @@ export function createDockRenderer({ getRoot, getState, onToggleBorrow }) {
     const rows = o.rows || [];
     const enabled = store.isEnabled();
     const fp =
-      rows.map((r) => `${r.id}:${r.isActive}:${r.uname}:${r.vip}:${r.invalid}:${r.face}`).join('|') +
+      rows
+        .map((r) => `${r.id}:${r.isActive}:${r.isBorrow}:${r.uname}:${r.vip}:${r.invalid}:${r.face}`)
+        .join('|') +
       '|canWrite:' +
       o.canWrite +
       '|en:' +
@@ -70,11 +72,25 @@ export function createDockRenderer({ getRoot, getState, onToggleBorrow }) {
         item.appendChild(init);
       }
 
-      const name = el('span', 'dock-tray-name', r.uname || r.mid || r.id.slice(0, 8));
+      const name = el('span', 'dock-tray-name', r.label || r.uname || r.mid || r.id.slice(0, 8));
       item.appendChild(name);
 
       if (r.invalid) {
         item.appendChild(el('span', 'tag warn', TEXT.pool.labels.invalid));
+      } else if (r.isBorrow && !r.isActive) {
+        item.appendChild(el('span', 'tag borrow', TEXT.dock.borrowedBadge));
+      } else if (r.vip && !r.isBorrow) {
+        const bBtn = el('button', 'dock-borrow-btn', TEXT.dock.quickBorrowBtn);
+        bBtn.type = 'button';
+        bBtn.title = TEXT.dock.quickBorrowTip;
+        bBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          useAsBorrowSource(r.id);
+          lastTrayFingerprint = '';
+          renderDockTray();
+          if (onBorrowChanged) onBorrowChanged();
+        });
+        item.appendChild(bBtn);
       } else if (r.vip) {
         item.appendChild(el('span', 'tag vip', TEXT.dock.vipBadge));
       }
@@ -89,7 +105,7 @@ export function createDockRenderer({ getRoot, getState, onToggleBorrow }) {
           alert(TEXT.notify.switchUnsupportedLong);
           return;
         }
-        if (o.browserMid && !confirm(TEXT.pool.confirms.switch)) return;
+        if (o.browserMid && !store.isQuickSwitch() && !confirm(TEXT.pool.confirms.switch)) return;
         switchLoginTo(r.id).then((sw) => {
           if (sw.ok && sw.needReload) location.reload();
           else if (!sw.ok) alert(sw.reason || TEXT.notify.switchFail);

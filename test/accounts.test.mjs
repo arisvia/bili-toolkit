@@ -1018,6 +1018,19 @@ console.log('\n[24] 扫码登录携带 source=main_web 与 b_ret，且风控获�
   check('轮询请求带 source=main_web', requestedUrls[2].includes('source=main_web'), requestedUrls[2]);
 }
 
+console.log('\n[26] 大会员到期时间戳 vipDueDate 回写与视图暴露');
+{
+  const ctx = makeContext();
+  const accApi = await load('src/core/accounts.js', ctx);
+  const swApi = await load('src/core/switcher.js', ctx);
+  const added = accApi.addAccount(B_COOKIE);
+  const due = Date.now() + 15 * 24 * 3600 * 1000;
+  accApi.markProbed(added.id, { mid: '222', uname: 'VIP_B', vipStatus: 1, vipType: 2, vipDueDate: due });
+  const row = swApi.overview().rows.find((r) => r.id === added.id);
+  check('markProbed 持久化 vipDueDate', accApi.byId(added.id).vipDueDate === due);
+  check('overview 暴露 vipDueDate 供面板显示倒计时', row && row.vipDueDate === due, row);
+}
+
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);
   process.exit(1);

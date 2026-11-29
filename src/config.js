@@ -17,17 +17,30 @@ export const HOSTS = ['api.bilibili.com', 'api.live.bilibili.com'];
 /** 默认设置（GM 存储里的键不存在时用这些） */
 export const DEFAULTS = {
   enabled: true, // 权益借用总开关
+  borrowScope: 'all', // 借用范围：all | ogv | video
   patchUi: true, // 把页面上的大会员界面状态一并伪装（仅显示，身份仍是 A）
   softLogout: true, // 软登出凭据保活（拦截退出登录，仅清空本地 Cookie）
   prefetch: true, // 进入视频页时预热 playurl 缓存
+  quickSwitch: false, // 切号免确认（点击托盘或卡片直接切换）
   region: 'off', // 区域形态：off | hkmo | tw | cn（详见 core/region.js 的诚实边界）
   cacheTtlMs: 120000, // playurl 结果缓存时长（2 分钟）
   timeoutMs: 15000, // 单次代理请求超时
   strategy: -1, // -1 = 未探测，运行时自动选
   debug: false,
   codec: 'auto', // 编码偏好：auto | av1 | hevc | avc
-  preferCdn: false // 优选官源 CDN（将已知卡顿的 PCDN/MCDN 降权到备选末尾）
+  audioPref: 'hi', // 音频策略：hi | auto | nodolby
+  cdnMode: 'off', // 官源 CDN 策略：off | auto | ali | cos | hw
+  preferCdn: false // 旧版布尔开关（与 cdnMode 镜像兼容）
 };
+
+/** 借用范围 */
+export const BORROW_SCOPES = ['all', 'ogv', 'video'];
+
+/** 音频偏好 */
+export const AUDIO_PREFS = ['hi', 'auto', 'nodolby'];
+
+/** 官源 CDN 镜像模式 */
+export const CDN_MODES = ['off', 'auto', 'ali', 'cos', 'hw'];
 
 /** 视频编码偏好 */
 export const CODEC_PRESETS = {
