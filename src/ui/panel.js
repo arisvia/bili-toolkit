@@ -32,7 +32,15 @@ import {
 } from '../core/switcher.js';
 import { fetchQrCode, pollQrCode } from '../core/qr-login.js';
 import { REGION_MODES } from '../core/region.js';
-import { stats, qualityName, codecName, exportLog, setDebug, isDebug } from '../core/log.js';
+import {
+  stats,
+  qualityName,
+  codecName,
+  exportLog,
+  setDebug,
+  isDebug,
+  resolveLiveMedia
+} from '../core/log.js';
 import { resetCache, cacheStats } from '../core/proxy.js';
 import { pushConfig, isHookAlive, getHookSelfCheck, pingHook, reloadPlayer } from '../core/bus.js';
 import { liveConfig } from '../core/inject.js';
@@ -1242,7 +1250,7 @@ function renderLive() {
   const box = document.getElementById(ID + '-live');
   if (!box) return;
   box.textContent = '';
-  const c = stats.current;
+  const c = resolveLiveMedia();
   const s = state();
 
   const hero = el('div', 'hero');
@@ -1252,12 +1260,17 @@ function renderLive() {
   hero.appendChild(
     el('div', 'sub', c ? (c.fromCache ? TEXT.live.cache : TEXT.live.live) : s.note || TEXT.live.idle)
   );
-  if (c && c.cdnScore !== null && c.cdnScore !== undefined) {
+  if (c) {
     const right = el('div', 'hero-right');
-    if (c.cdnScore <= 0) {
-      right.appendChild(el('span', 'tag on', TEXT.live.officialCdn));
-    } else if (c.cdnScore >= 2) {
-      right.appendChild(el('span', 'tag borrow', TEXT.live.pcdn));
+    if (c.maxQuality && c.quality && c.maxQuality > c.quality) {
+      right.appendChild(el('span', 'tag vip', TEXT.live.maxAvailable(qualityName(c.maxQuality))));
+    }
+    if (c.cdnScore !== null && c.cdnScore !== undefined) {
+      if (c.cdnScore <= 0) {
+        right.appendChild(el('span', 'tag on', TEXT.live.officialCdn));
+      } else if (c.cdnScore >= 2) {
+        right.appendChild(el('span', 'tag borrow', TEXT.live.pcdn));
+      }
     }
     if (right.children.length) hero.appendChild(right);
   }

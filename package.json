@@ -3,12 +3,12 @@
   "version": "1.5.0",
   "private": true,
   "type": "module",
-  "description": "B 站多账号多权益工具箱：多账号无缝漫游、软登出凭据保活、大会员权益借用、4K/杜比解锁",
+  "description": "B 站账号管理与播放辅助工具：支持多账号切换、播放流策略与官源 CDN 优选、音视频流查看与导出。",
   "keywords": [
     "bilibili",
     "userscript",
     "tampermonkey",
-    "vip"
+    "toolkit"
   ],
   "license": "MIT",
   "author": "arisvia",

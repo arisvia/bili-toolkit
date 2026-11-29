@@ -1,4 +1,5 @@
 import { NAME, NS, VERSION } from '../meta.js';
+import { scoreCdnUrl } from './patch.js';
 
 /**
  * 日志与运行统计。
@@ -61,22 +62,52 @@ export function codecName(c) {
   return CODEC_NAME[c] || (c === undefined || c === null ? '—' : 'codec' + c);
 }
 
+/** 从播放器 mimeType / codecs 字符串推断 B 站 codecid（7=AVC / 12=HEVC / 13=AV1） */
+export function inferCodecFromMime(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (!s) return null;
+  if (/\bav01|\bav1\b/.test(s)) return 13;
+  if (/\b(hev|hvc|dvh|hevc|h265|h\.265)/.test(s)) return 12;
+  if (/\b(avc|h264|h\.264)/.test(s)) return 7;
+  return null;
+}
+
+function normalizeHost(rawHost) {
+  const s = String(rawHost || '').trim();
+  if (!s) return { host: '', score: null };
+  const url = /^https?:\/\//i.test(s) ? s : 'https://' + s;
+  try {
+    const u = new URL(url);
+    const full = u.hostname.toLowerCase();
+    const score = scoreCdnUrl(url);
+    const short = full
+      .replace(/\.bilivideo\.(com|cn)$/i, '')
+      .replace(/^upos-[a-z0-9]+-(mirror[a-z0-9-]+)$/i, 'upos-$1');
+    return { host: short || full, score };
+  } catch {
+    return { host: s, score: null };
+  }
+}
+
 /** 记录一次播放流信息；cache=true 表示来自缓存而非新请求 */
 export function setCurrentMedia(epId, summary, cache) {
   const vids = (summary && summary.videoStreams) || [];
   if (stats.current && stats.current.videoStreams > 0 && vids.length === 0 && (!summary || !summary.durl)) {
     return;
   }
-  const best = vids.reduce((a, b) => (!a || (b.bandwidth || 0) > (a.bandwidth || 0) ? b : a), null);
   const maxVidQuality = vids.reduce((m, v) => Math.max(m, v.id || 0), 0);
-  const q = maxVidQuality > 0 ? maxVidQuality : summary ? summary.quality : null;
+  const summaryQ = summary && summary.quality !== undefined ? summary.quality : null;
+  const maxQuality = maxVidQuality > 0 ? Math.max(maxVidQuality, summaryQ || 0) : summaryQ;
+  // 优先按服务端返回的默认档位取首条匹配流（保留用户编码偏好顺序），不再按最大带宽盲选（否则总偏选 AVC）
+  const q = summaryQ && vids.some((v) => v.id === summaryQ) ? summaryQ : maxQuality;
+  const primary = vids.find((v) => v.id === q) || vids[0] || null;
   const stdRes = (q !== null && STD_RESOLUTION[q]) || null;
-  const width = (best && best.width) || (summary && summary.width) || (stdRes ? stdRes[0] : null);
-  const height = (best && best.height) || (summary && summary.height) || (stdRes ? stdRes[1] : null);
-  const codec = (best && best.codec) || (summary && summary.codec) || null;
+  const width = (primary && primary.width) || (summary && summary.width) || (stdRes ? stdRes[0] : null);
+  const height = (primary && primary.height) || (summary && summary.height) || (stdRes ? stdRes[1] : null);
+  const codec = (primary && primary.codec) || (summary && summary.codec) || null;
   const kbps =
-    best && best.bandwidth
-      ? Math.round(best.bandwidth / 1000)
+    primary && primary.bandwidth
+      ? Math.round(primary.bandwidth / 1000)
       : summary && summary.kbps
         ? summary.kbps
         : null;
@@ -84,18 +115,152 @@ export function setCurrentMedia(epId, summary, cache) {
     at: Date.now(),
     endpoint: epId,
     quality: q,
+    maxQuality,
     fromCache: !!cache,
     videoStreams: vids.length,
+    tracks: vids.map((v) => ({
+      id: v.id,
+      codec: v.codec,
+      bandwidth: v.bandwidth,
+      width: v.width,
+      height: v.height,
+      cdnHost: v.cdnHost || '',
+      cdnScore: v.cdnScore !== undefined ? v.cdnScore : null
+    })),
     audioStreams: (summary && summary.audioStreams) || 0,
     audioLabel: (summary && summary.audioLabel) || '',
-    cdnHost: (summary && summary.cdnHost) || '',
-    cdnScore: summary && summary.cdnScore !== undefined ? summary.cdnScore : null,
+    cdnHost: (primary && primary.cdnHost) || (summary && summary.cdnHost) || '',
+    cdnScore:
+      primary && primary.cdnScore !== undefined && primary.cdnScore !== null
+        ? primary.cdnScore
+        : summary && summary.cdnScore !== undefined
+          ? summary.cdnScore
+          : null,
     width,
     height,
     codec,
     kbps,
     durl: (summary && summary.durl) || 0,
     formats: (summary && summary.formats) || []
+  };
+}
+
+/** 读取页面播放器此刻真实播放状态（只读，不产生副作用） */
+export function readPlayerSnapshot() {
+  const out = { quality: 0, width: 0, height: 0, codec: null, kbps: 0, cdnHost: '', cdnScore: null };
+  let win = null;
+  try {
+    if (typeof unsafeWindow !== 'undefined' && unsafeWindow) win = unsafeWindow;
+  } catch {}
+  if (!win && typeof window !== 'undefined') win = window;
+
+  try {
+    const p = win && win.player;
+    if (p) {
+      if (typeof p.getQuality === 'function') {
+        const q = p.getQuality();
+        const qVal = typeof q === 'number' ? q : q && (q.nowQ || q.realQ || q.quality || 0);
+        if (Number(qVal) > 0) out.quality = Number(qVal);
+      }
+      if (typeof p.getMediaInfo === 'function') {
+        const mi = p.getMediaInfo();
+        if (mi && typeof mi === 'object') {
+          const mime =
+            mi.mimeType ||
+            mi.videoCodec ||
+            (mi.videoInfo && (mi.videoInfo.mimeType || mi.videoInfo.codecs || mi.videoInfo.codec)) ||
+            '';
+          const inferred = inferCodecFromMime(mime);
+          if (inferred) out.codec = inferred;
+          const rate = Number(mi.videoDataRate || mi.videoBitrate || 0);
+          if (rate > 0) out.kbps = rate >= 100000 ? Math.round(rate / 1000) : Math.round(rate);
+          const vHost = mi.videoHost || (mi.videoInfo && mi.videoInfo.host) || '';
+          if (vHost) {
+            const h = normalizeHost(vHost);
+            out.cdnHost = h.host;
+            out.cdnScore = h.score;
+          }
+          if (Number(mi.width) > 0 && Number(mi.height) > 0) {
+            out.width = Number(mi.width);
+            out.height = Number(mi.height);
+          }
+        }
+      }
+    }
+  } catch {}
+
+  try {
+    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+      const v = document.querySelector('.bpx-player-video-wrap video, #bilibili-player video, video');
+      if (v && v.videoWidth > 0 && v.videoHeight > 0) {
+        out.width = v.videoWidth;
+        out.height = v.videoHeight;
+      }
+    }
+  } catch {}
+  return out;
+}
+
+/** 融合接口捕获的流清单与播放器实时状态，得到与 B 站统计信息一致的当前播放快照 */
+export function resolveLiveMedia(current = stats.current, snap = readPlayerSnapshot()) {
+  if (!current) return null;
+  const s = snap || {};
+  const tracks = Array.isArray(current.tracks) ? current.tracks : [];
+  const maxQuality = current.maxQuality || current.quality || null;
+
+  let playingQ = s.quality > 0 ? s.quality : null;
+  if (!playingQ && s.width > 0 && s.height > 0 && tracks.length) {
+    const resMatches = tracks.filter((t) => t.width === s.width && t.height === s.height);
+    if (resMatches.length) {
+      const byCodec = s.codec ? resMatches.find((t) => t.codec === s.codec) : null;
+      const byCurQ = resMatches.find((t) => t.id === current.quality);
+      playingQ = (byCodec || byCurQ || resMatches[0]).id;
+    }
+  }
+  if (!playingQ) playingQ = current.quality;
+
+  let matched = null;
+  if (tracks.length) {
+    if (playingQ && s.codec) {
+      matched = tracks.find((t) => t.id === playingQ && t.codec === s.codec) || null;
+    }
+    if (!matched && playingQ) {
+      matched = tracks.find((t) => t.id === playingQ) || null;
+    }
+    if (!matched && s.width > 0 && s.height > 0) {
+      matched =
+        tracks.find(
+          (t) => t.width === s.width && t.height === s.height && (!s.codec || t.codec === s.codec)
+        ) ||
+        tracks.find((t) => t.width === s.width && t.height === s.height) ||
+        null;
+    }
+  }
+
+  const stdRes = playingQ && STD_RESOLUTION[playingQ] ? STD_RESOLUTION[playingQ] : null;
+  const width = s.width || (matched && matched.width) || (stdRes ? stdRes[0] : current.width);
+  const height = s.height || (matched && matched.height) || (stdRes ? stdRes[1] : current.height);
+  const codec = s.codec || (matched && matched.codec) || current.codec;
+  const kbps =
+    s.kbps > 0 ? s.kbps : matched && matched.bandwidth ? Math.round(matched.bandwidth / 1000) : current.kbps;
+  const cdnHost = s.cdnHost || (matched && matched.cdnHost) || current.cdnHost;
+  const cdnScore =
+    s.cdnScore !== null && s.cdnScore !== undefined
+      ? s.cdnScore
+      : matched && matched.cdnScore !== null && matched.cdnScore !== undefined
+        ? matched.cdnScore
+        : current.cdnScore;
+
+  return {
+    ...current,
+    quality: playingQ,
+    maxQuality,
+    width,
+    height,
+    codec,
+    kbps,
+    cdnHost,
+    cdnScore
   };
 }
 
@@ -120,10 +285,14 @@ export function printBanner() {
       'background:#00a396;color:#fff;padding:2px 7px;border-radius:3px 0 0 3px;font-weight:bold;font-size:11px;';
     const badge2 =
       'background:#00b4d8;color:#fff;padding:2px 7px;border-radius:0 3px 3px 0;font-weight:bold;font-size:11px;';
-    const titleStyle = 'color:#00a396;font-size:11px;font-weight:500;margin-left:4px;';
-    console.info(`%c ${NS} %c v${VERSION} %c ${NAME}`, badge1, badge2, titleStyle);
+    if (NAME && NAME !== NS) {
+      const titleStyle = 'color:#00a396;font-size:11px;font-weight:500;margin-left:4px;';
+      console.info(`%c ${NS} %c v${VERSION} %c ${NAME}`, badge1, badge2, titleStyle);
+    } else {
+      console.info(`%c ${NS} %c v${VERSION}`, badge1, badge2);
+    }
   } else {
-    console.info(`[${NS}] v${VERSION} · ${NAME}`);
+    console.info(NAME && NAME !== NS ? `[${NS}] v${VERSION} · ${NAME}` : `[${NS}] v${VERSION}`);
   }
 }
 
@@ -134,9 +303,9 @@ function push(level, args) {
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const badgeStyle = BADGE_STYLES[level] || BADGE_STYLES.info;
     const method = level === 'warn' ? console.warn : level === 'error' ? console.error : console.info;
-    method(`%c B权益 %c`, badgeStyle, '', ...args);
+    method(`%c ${NS} %c`, badgeStyle, '', ...args);
   } else {
-    const prefix = `[B权益]`;
+    const prefix = `[${NS}]`;
     if (level === 'warn') console.warn(prefix, ...args);
     else if (level === 'error') console.error(prefix, ...args);
     else console.info(prefix, ...args);
@@ -172,10 +341,11 @@ export const log = {
 
 /** 一行描述当前播放流，供日志与面板复用 */
 export function describeCurrent() {
-  const c = stats.current;
+  const c = resolveLiveMedia();
   if (!c) return '—';
   return [
     qualityName(c.quality),
+    c.maxQuality && c.quality && c.maxQuality > c.quality ? `(可切${qualityName(c.maxQuality)})` : null,
     c.width ? c.width + 'x' + c.height : null,
     codecName(c.codec),
     c.kbps ? c.kbps + 'kbps' : null,

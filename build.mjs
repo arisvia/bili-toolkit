@@ -11,28 +11,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
-import {
-  VERSION,
-  NAME,
-  NAME_EN,
-  NS,
-  DESCRIPTION,
-  DESCRIPTION_EN,
-  AUTHOR,
-  LICENSE,
-  HOMEPAGE,
-  ISSUES,
-  ICON
-} from './src/meta.js';
+import { VERSION, NAME, NS, DESCRIPTION, AUTHOR, LICENSE, HOMEPAGE, ISSUES, ICON } from './src/meta.js';
 import { ENDPOINTS, LOCAL_PATCH_PATHS } from './src/core/endpoints.js';
 
 export const meta = `// ==UserScript==
 // @name         ${NAME}
-// @name:en      ${NAME_EN}
 // @namespace    ${NS}
 // @version      ${VERSION}
 // @description  ${DESCRIPTION}
-// @description:en  ${DESCRIPTION_EN}
 // @author       ${AUTHOR}
 // @license      ${LICENSE}
 // @icon         ${ICON}
