@@ -6,9 +6,10 @@
  * 也无法让脚本把 B 的凭证发往白名单之外的目标。
  */
 import { NS } from '../config.js';
-import { handleRequest, prefetch } from './proxy.js';
-import { log, stats } from './log.js';
+import { handleRequest, prefetch, summarize } from './proxy.js';
+import { log, stats, setCurrentMedia } from './log.js';
 import { softLogout } from './switcher.js';
+import { recordMediaStreams } from './stream-export.js';
 
 let channelToken = '';
 
@@ -28,6 +29,18 @@ function post(msg) {
 /** 把当前配置推给钩子 */
 export function pushConfig(cfg) {
   post({ type: 'cfg', token: channelToken, cfg });
+}
+
+/** 通知主世界钩子就地重载当前播放器（无播放器接口时自动降级刷新页面） */
+export function reloadPlayer() {
+  if (!hookAlive) {
+    try {
+      location.reload();
+    } catch {}
+    return false;
+  }
+  post({ type: 'reloadPlayer', token: channelToken });
+  return true;
 }
 
 // 这里原本有个 notifyReady()，往钩子发 type:'ready'。钩子从来没监听这个类型，
@@ -130,6 +143,18 @@ export function startBus(getConfig) {
       case 'prefetch': {
         if (typeof d.url !== 'string') return;
         prefetch(d.url, d.method || 'GET', d.body || '', d.headers || {});
+        break;
+      }
+      case 'passiveMedia': {
+        // 直通态（关闭借用/范围跳过/本号已会员）只读采集流信息，供当前播放展示与流导出使用
+        if (!d.body) return;
+        const epId = String(d.epId || 'passive');
+        recordMediaStreams(epId, d.body, d.url || '');
+        const text = typeof d.body === 'string' ? d.body : JSON.stringify(d.body);
+        const sum = summarize(text);
+        if (sum && (sum.quality || (sum.videoStreams && sum.videoStreams.length) || sum.durl)) {
+          setCurrentMedia(epId, sum, false);
+        }
         break;
       }
       case 'stats': {

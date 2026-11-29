@@ -2,18 +2,17 @@
  * 液态玻璃悬浮面板 —— 全脚本唯一的配置入口。
  *
  * 设计要点：
- *   · 只有一个入口：徽标点开就是全部设置，菜单命令也全部指向这里，不再出现
- *     「菜单里一份、弹窗里又一份」的重复配置。
- *   · 紧凑：默认只是一个 30px 的玻璃圆点，展开后是一块 ~320px 的面板。
- *   · 实时：画质 / 分辨率 / 码率 / 编码 / 缓存命中每秒刷新，不需要手动开面板看。
- *   · 自适应明暗：跟随页面的 prefers-color-scheme。
+ *   · 3-Tab 分区（播放 / 账号 / 设置），常用播放控制一屏收口，低频项不干扰主视线。
+ *   · 顶部标题栏内置总开关药丸，任意 Tab 均可一键启停。
+ *   · 「添加账号」空池自动展开、有号默认收起，最大化账号卡片可视空间。
+ *   · 自适应明暗：跟随页面的 prefers-color-scheme，全要素达到 WCAG AA 对比度。
  */
-import { NS, QUALITY_PRESETS, LIVE_QN_PRESETS } from '../config.js';
+import { NS, QUALITY_PRESETS, LIVE_QN_PRESETS, BORROW_SCOPES, AUDIO_PREFS, CDN_MODES } from '../config.js';
 import { NAME, VERSION } from '../meta.js';
 import { store } from '../core/store.js';
 import { parseCookieText, pickFields, joinCookie, sortFields, tierOf } from '../core/cookie-parse.js';
 import { TEXT } from '../core/text.js';
-import { strategyLabel, invalidateMixinKey, quickCheck, hasCookie, cookieProblem } from '../core/session.js';
+import { strategyLabel, invalidateMixinKey, hasCookie, cookieProblem } from '../core/session.js';
 import {
   overview,
   overviewAsync,
@@ -35,7 +34,7 @@ import { fetchQrCode, pollQrCode } from '../core/qr-login.js';
 import { REGION_MODES } from '../core/region.js';
 import { stats, qualityName, codecName, exportLog, setDebug, isDebug } from '../core/log.js';
 import { resetCache, cacheStats } from '../core/proxy.js';
-import { pushConfig, isHookAlive, getHookSelfCheck, pingHook } from '../core/bus.js';
+import { pushConfig, isHookAlive, getHookSelfCheck, pingHook, reloadPlayer } from '../core/bus.js';
 import { liveConfig } from '../core/inject.js';
 import { ensureStyle } from './styles.js';
 import { el, section, segmented, row, details, mkBtn, TAG_KIND } from './dom.js';
@@ -44,14 +43,19 @@ import { createStreamExportDrawer } from './export-drawer.js';
 
 const ID = NS + '-panel';
 const TITLE = NAME;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 let root = null;
 let open = false;
 let tickTimer = null;
-/**
- * 账号池的重绘函数。
- * 面板打开期间账号数据可能被外部修改，展开时需按最新状态重绘。
- */
+let activeTab = 'play';
+let needsReload = false;
+
+/** 账号池重绘与头部同步回调 */
 let rerenderPool = null;
+let syncHeaderPower = null;
+let syncReloadBanner = null;
+let switchTabFn = null;
 
 function state() {
   if (!store.isEnabled()) return { ok: false, dot: '#9aa0a6', note: TEXT.badge.off };
@@ -65,81 +69,182 @@ function state() {
   return { ok: true, dot: '', note: '' };
 }
 
-function afterChange() {
+function afterChange(markReload = true) {
   resetCache();
   invalidateMixinKey();
   pushConfig(liveConfig());
+  if (markReload) {
+    needsReload = true;
+    if (syncReloadBanner) syncReloadBanner();
+  }
+  if (syncHeaderPower) syncHeaderPower();
   renderLive();
 }
 
 /** 供菜单命令复用：改完设置后必须走同一套失效，不能只刷界面。 */
 export function invalidateAfterSettingsChange() {
-  afterChange();
+  afterChange(true);
   refreshPanel();
 }
 
 const dock = createDockRenderer({
   getRoot: () => root,
   getState: state,
-  onToggleBorrow: () => invalidateAfterSettingsChange()
+  onToggleBorrow: () => invalidateAfterSettingsChange(),
+  onBorrowChanged: () => invalidateAfterSettingsChange()
 });
+
+function formatBitrate(kbps) {
+  if (!kbps) return '';
+  if (kbps >= 1000) return (kbps / 1000).toFixed(1) + 'M';
+  return kbps + 'k';
+}
+
+function formatVipDue(dueMs) {
+  if (!dueMs || dueMs <= 0) return { text: '', warn: false };
+  const diff = dueMs - Date.now();
+  if (diff <= 0) return { text: TEXT.pool.dueExpired, warn: true };
+  const days = Math.ceil(diff / DAY_MS);
+  if (days <= 7) return { text: TEXT.pool.dueSoon(days), warn: true };
+  return { text: TEXT.pool.dueDays(days), warn: false };
+}
+
+function makeChip(label, initial, onToggle, title) {
+  let on = !!initial;
+  const btn = el('button', 'chip' + (on ? ' on' : ''));
+  btn.type = 'button';
+  if (title) btn.title = title;
+  btn.appendChild(el('span', '', label));
+  btn.appendChild(el('span', 'dot-sm'));
+  btn.addEventListener('click', () => {
+    on = !on;
+    btn.classList.toggle('on', on);
+    onToggle(on);
+  });
+  return btn;
+}
 
 /* ---------------- 面板内容 ---------------- */
 
-function buildPanel(body) {
-  /* --- 实时状态 --- */
-  const live = section(TEXT.liveTitle);
+function buildPanel(panel) {
+  /* --- Sticky 头部 + 3-Tab 导航 --- */
+  const headWrap = el('div', 'head-wrap');
+  const head = el('div', 'head');
+  head.appendChild(el('div', 'title', TITLE));
+  head.appendChild(el('div', 'ver', 'v' + VERSION));
+  const powerBtn = el('button', 'power-btn');
+  powerBtn.type = 'button';
+  const updatePower = () => {
+    const on = store.isEnabled();
+    powerBtn.classList.toggle('on', on);
+    powerBtn.textContent = TEXT.switches.borrowShort + ' ' + (on ? TEXT.switches.on : TEXT.switches.off);
+  };
+  syncHeaderPower = updatePower;
+  updatePower();
+  powerBtn.addEventListener('click', () => {
+    store.setEnabled(!store.isEnabled());
+    afterChange(true);
+    dock.renderDot();
+  });
+  head.appendChild(powerBtn);
+  const closeBtn = el('div', 'x', '✕');
+  closeBtn.title = TEXT.qr.cancel;
+  closeBtn.addEventListener('click', () => toggle(false));
+  head.appendChild(closeBtn);
+  headWrap.appendChild(head);
+
+  const tabsBar = el('div', 'tabs');
+  const tabBtns = {};
+  const poolBadge = el('span', 'tab-badge', String(overview().rows.length));
+  for (const key of ['play', 'pool', 'settings']) {
+    const b = el('button', key === activeTab ? 'on' : '');
+    b.type = 'button';
+    b.appendChild(el('span', '', TEXT.tabs[key]));
+    if (key === 'pool') b.appendChild(poolBadge);
+    b.addEventListener('click', () => switchTab(key));
+    tabBtns[key] = b;
+    tabsBar.appendChild(b);
+  }
+  headWrap.appendChild(tabsBar);
+  panel.appendChild(headWrap);
+
+  const panes = {
+    play: el('div', 'tab-pane'),
+    pool: el('div', 'tab-pane'),
+    settings: el('div', 'tab-pane')
+  };
+
+  function switchTab(name) {
+    activeTab = name;
+    for (const k of Object.keys(panes)) {
+      panes[k].style.display = k === name ? '' : 'none';
+      tabBtns[k].classList.toggle('on', k === name);
+    }
+    if (name === 'play') renderLive();
+    if (name === 'pool' && rerenderPool) rerenderPool();
+    if (name === 'settings') renderDiag();
+  }
+  switchTabFn = switchTab;
+
+  /* ================================================================ *
+   * TAB 1：播放（当前流 + 折叠导出 + 取流策略）
+   * ================================================================ */
+  const playSec = section();
+  const reloadBanner = el('div', 'banner');
+  reloadBanner.style.display = 'none';
+  reloadBanner.appendChild(el('span', '', TEXT.live.reloadBanner));
+  const reloadNowBtn = mkBtn(
+    TEXT.live.reloadNow,
+    () => {
+      needsReload = false;
+      reloadBanner.style.display = 'none';
+      reloadPlayer();
+    },
+    { className: 'act pri xs' }
+  );
+  reloadBanner.appendChild(reloadNowBtn);
+  syncReloadBanner = () => {
+    reloadBanner.style.display = needsReload ? 'flex' : 'none';
+  };
+  playSec.appendChild(reloadBanner);
+
+  const live = el('div');
   live.id = ID + '-live';
-  body.appendChild(live);
-  renderLive();
+  playSec.appendChild(live);
+  panes.play.appendChild(playSec);
 
   /* --- 当前播放流导出（独立于 renderLive 定时重绘，默认收起） --- */
   const streamExport = createStreamExportDrawer(ID);
-  body.appendChild(streamExport.root);
+  panes.play.appendChild(streamExport.root);
 
-  /* --- 开关（用分段控件代替 checkbox，更紧凑） --- */
-  const sw = section();
-  const onOff = segmented(
-    [
-      { value: true, label: TEXT.switches.enabled },
-      { value: false, label: TEXT.switches.disabled }
-    ],
-    store.isEnabled(),
-    (v) => {
-      store.setEnabled(v);
-      afterChange();
-    }
+  /* --- 取流策略 --- */
+  const strat = section(TEXT.strategyTitle);
+  strat.appendChild(
+    row(
+      TEXT.scope.label,
+      segmented(
+        BORROW_SCOPES.map((k) => ({ value: k, label: TEXT.scope.presets[k] })),
+        store.getBorrowScope(),
+        (v) => {
+          store.setBorrowScope(v);
+          afterChange(true);
+        }
+      ),
+      TEXT.scope.tip
+    )
   );
-  sw.appendChild(row(TEXT.switches.borrow, onOff));
-  body.appendChild(sw);
 
-  /* --- 画质 --- */
-  const q = section(TEXT.quality.title);
   const qOpts = Object.entries(QUALITY_PRESETS).map(([k, v]) => ({
     value: k,
     label: { max: '最高', uhd: '4K', hd60: '1080P60', hd: '1080P' }[k] || k,
     title: `${v.label}（qn=${v.qn}）`
   }));
-  q.appendChild(
+  strat.appendChild(
     row(
       TEXT.quality.video,
       segmented(qOpts, store.getQuality(), (v) => {
         store.setQuality(v);
-        afterChange();
-      })
-    )
-  );
-
-  const lOpts = Object.entries(LIVE_QN_PRESETS).map(([k]) => ({
-    value: k,
-    label: { max: '原画', blue: '蓝光', super: '超清' }[k] || k
-  }));
-  q.appendChild(
-    row(
-      TEXT.quality.live,
-      segmented(lOpts, store.getLiveQn(), (v) => {
-        store.setLiveQn(v);
-        afterChange();
+        afterChange(true);
       })
     )
   );
@@ -149,177 +254,74 @@ function buildPanel(body) {
     label,
     title: TEXT.codec.titles[k] || label
   }));
-  q.appendChild(
+  strat.appendChild(
     row(
       TEXT.codec.label,
       segmented(cOpts, store.getCodec(), (v) => {
         store.setCodec(v);
-        afterChange();
+        afterChange(true);
       })
     )
   );
 
-  q.appendChild(el('div', 'hint', TEXT.quality.brief));
-  q.appendChild(details(TEXT.quality.title + '怎么用', TEXT.quality.detail));
-  q.appendChild(details(TEXT.codec.detailTitle, TEXT.codec.detail));
-  body.appendChild(q);
-
-  /* --- 区域 --- */
-  const reg = section(TEXT.region.title);
-  const rOpts = Object.entries(REGION_MODES).map(([k, v]) => ({ value: k, label: v.label, title: v.hint }));
-  reg.appendChild(
+  strat.appendChild(
     row(
-      TEXT.region.label,
-      segmented(rOpts, store.getRegion(), (v) => {
-        store.setRegion(v);
-        afterChange();
-        regHint.textContent = TEXT.region.brief[v];
+      TEXT.audio.label,
+      segmented(
+        AUDIO_PREFS.map((k) => ({ value: k, label: TEXT.audio.presets[k] })),
+        store.getAudioPref(),
+        (v) => {
+          store.setAudioPref(v);
+          afterChange(true);
+        }
+      ),
+      TEXT.audio.tip
+    )
+  );
+
+  strat.appendChild(
+    row(
+      TEXT.cdn.label,
+      segmented(
+        CDN_MODES.map((k) => ({ value: k, label: TEXT.cdn.presets[k] })),
+        store.getCdnMode(),
+        (v) => {
+          store.setCdnMode(v);
+          afterChange(true);
+        }
+      ),
+      TEXT.cdn.tip
+    )
+  );
+
+  const lOpts = Object.entries(LIVE_QN_PRESETS).map(([k]) => ({
+    value: k,
+    label: { max: '原画', blue: '蓝光', super: '超清' }[k] || k
+  }));
+  strat.appendChild(
+    row(
+      TEXT.quality.live,
+      segmented(lOpts, store.getLiveQn(), (v) => {
+        store.setLiveQn(v);
+        afterChange(true);
       })
     )
   );
-  const regHint = el('div', 'hint', TEXT.region.brief[store.getRegion()]);
-  reg.appendChild(regHint);
-  reg.appendChild(details(TEXT.region.detailTitle, TEXT.region.detail));
-  body.appendChild(reg);
+  panes.play.appendChild(strat);
 
-  /* --- 其它开关 --- */
-  const misc = section();
-  const onOffSeg = (v, set) =>
-    segmented(
-      [
-        { value: true, label: TEXT.switches.on },
-        { value: false, label: TEXT.switches.off }
-      ],
-      v,
-      set
-    );
-  misc.appendChild(
-    row(
-      TEXT.switches.ui,
-      onOffSeg(store.isPatchUi(), (v) => {
-        store.setPatchUi(v);
-        afterChange();
-      })
-    )
-  );
-  misc.appendChild(
-    row(
-      TEXT.switches.prefetch,
-      onOffSeg(store.isPrefetch(), (v) => {
-        store.setPrefetch(v);
-        afterChange();
-      })
-    )
-  );
-  misc.appendChild(
-    row(
-      TEXT.switches.preferCdn,
-      onOffSeg(store.isPreferCdn(), (v) => {
-        store.setPreferCdn(v);
-        afterChange();
-      }),
-      TEXT.switches.preferCdnTip
-    )
-  );
-  misc.appendChild(
-    row(
-      TEXT.switches.softLogout,
-      onOffSeg(store.isSoftLogout(), (v) => {
-        store.setSoftLogout(v);
-        afterChange();
-      })
-    )
-  );
-  misc.appendChild(
-    row(
-      TEXT.switches.debug,
-      onOffSeg(isDebug(), (v) => {
-        store.setDebug(v);
-        setDebug(v);
-      })
-    )
-  );
-  body.appendChild(misc);
-
-  /* --- 添加账号 ---
-   *
-   * 放在账号池**之前**是有意的：第一次打开面板的人看到的是「输入框」，
-   * 而不是一个空池子的报错文案。池子是输入之后的结果，顺序上应该在下面。
-   */
-  const acc = section(TEXT.account.title);
-  const taWrap = el('div', 'ta-wrap');
-  const ta = el('textarea', 'txt');
-  ta.spellcheck = false;
-  ta.placeholder = TEXT.account.placeholder;
-  ta.style.minHeight = '76px';
-
-  const taAction = el('button', 'ta-action', '📋');
-  taAction.type = 'button';
-  taAction.title = TEXT.account.actions.paste;
-  taWrap.append(ta, taAction);
-  acc.appendChild(taWrap);
-
-  const st = el('div', 'msg');
-  acc.appendChild(st);
-  const poolMsg = el('div', 'msg');
-  acc.appendChild(poolMsg);
-
-  /* ---- 解析结果区（默认隐藏，粘贴后出现） ---- */
-  const parseBox = el('div');
-  parseBox.style.cssText = 'margin-top:8px;display:none';
-  const fmtLine = el('div', 'hint');
-  fmtLine.style.marginBottom = '6px';
-  parseBox.appendChild(fmtLine);
-
-  const presetRow = el('div', 'seg');
-  presetRow.style.marginBottom = '6px';
-  const fieldList = el('div');
-  fieldList.style.cssText =
-    'max-height:168px;overflow:auto;border:1px solid var(--sep);border-radius:9px;padding:6px 8px;' +
-    'scrollbar-width:thin;scrollbar-color:var(--sb) transparent;background:var(--hov)';
-  parseBox.appendChild(presetRow);
-  parseBox.appendChild(fieldList);
-  acc.appendChild(parseBox);
-
-  const btns = el('div', 'btns');
-  const qrBtn = el('button', 'act', TEXT.account.actions.qr);
-  const saveBtn = el('button', 'act pri', TEXT.account.actions.save);
-  const testBtn = el('button', 'act', TEXT.account.actions.test);
-  btns.append(qrBtn, saveBtn, testBtn);
-  acc.appendChild(btns);
-  /* ---- 扫码卡片 ---- */
-  const qrBox = el('div');
-  qrBox.style.cssText =
-    'display:none;margin-top:10px;padding:12px;border:1px solid var(--sep);border-radius:12px;' +
-    'background:var(--hov);text-align:center';
-  const qrImgWrap = el('div');
-  qrImgWrap.style.cssText =
-    'width:150px;height:150px;margin:0 auto 8px;padding:6px;border-radius:10px;' +
-    'background:#fff;display:flex;align-items:center;justify-content:center;position:relative;cursor:pointer';
-  const qrHint = el('div', 'hint');
-  qrHint.style.cssText = 'font-size:11.5px;margin-bottom:8px';
-  qrHint.textContent = TEXT.qr.hint;
-  const qrCloseBtn = el('button', 'act', TEXT.qr.cancel);
-  qrCloseBtn.style.fontSize = '11px';
-  qrBox.append(qrImgWrap, qrHint, qrCloseBtn);
-  acc.appendChild(qrBox);
-  acc.appendChild(details(TEXT.account.helpTitle, TEXT.account.help));
-  body.appendChild(acc);
-
-  const say = (text, color) => {
-    poolMsg.textContent = text;
-    poolMsg.style.color = color;
-  };
-  /** 输入框的解析/校验反馈走另一行，避免被池子操作的消息盖掉 */
-  const sayInput = (text, color) => {
-    st.textContent = text;
-    st.style.color = color;
-  };
-
-  /* --- 账号池 --- */
+  /* ================================================================ *
+   * TAB 2：账号（按需折叠添加框 + 账号池卡片 + 折叠加密备份）
+   * ================================================================ */
   const poolSec = section();
   const poolHead = el('div', 'lbl-row');
   poolHead.appendChild(el('div', 'lbl', TEXT.pool.title));
+  const poolHeadBtns = el('div');
+  poolHeadBtns.style.cssText = 'display:flex;gap:5px;align-items:center';
+
+  let addOpen = overview().rows.length === 0;
+  const addToggleBtn = el('button', 'act pri xs', addOpen ? TEXT.pool.addClose : TEXT.pool.addToggle);
+  addToggleBtn.type = 'button';
+
   const recheckAllBtn = mkBtn(
     TEXT.pool.actions.recheckAll,
     async () => {
@@ -336,59 +338,326 @@ function buildPanel(body) {
         res.failCount ? '#e6a23c' : '#00a396'
       );
     },
-    { title: TEXT.pool.states.recheckAllTip }
+    { className: 'act xs', title: TEXT.pool.states.recheckAllTip }
   );
-  recheckAllBtn.style.cssText = 'padding:2px 8px;font-size:10.5px;display:none';
-  poolHead.appendChild(recheckAllBtn);
+  recheckAllBtn.style.display = 'none';
+  poolHeadBtns.append(addToggleBtn, recheckAllBtn);
+  poolHead.appendChild(poolHeadBtns);
   poolSec.appendChild(poolHead);
+
+  /* ---- 折叠式添加账号区（空池自动展开，有号默认隐藏） ---- */
+  const addBox = el('div', 'add-box');
+  addBox.style.display = addOpen ? '' : 'none';
+  const setAddOpen = (v) => {
+    addOpen = !!v;
+    addBox.style.display = addOpen ? '' : 'none';
+    addToggleBtn.textContent = addOpen ? TEXT.pool.addClose : TEXT.pool.addToggle;
+  };
+  addToggleBtn.addEventListener('click', () => setAddOpen(!addOpen));
+
+  const taWrap = el('div', 'ta-wrap');
+  const ta = el('textarea', 'txt');
+  ta.spellcheck = false;
+  ta.placeholder = TEXT.account.placeholder;
+
+  const taAction = el('button', 'ta-action', '📋');
+  taAction.type = 'button';
+  taAction.title = TEXT.account.actions.paste;
+  taWrap.append(ta, taAction);
+  addBox.appendChild(taWrap);
+
+  const st = el('div', 'msg');
+  addBox.appendChild(st);
+
+  const parseBox = el('div');
+  parseBox.style.cssText = 'margin-top:6px;display:none';
+  const fmtLine = el('div', 'hint');
+  fmtLine.style.marginBottom = '5px';
+  parseBox.appendChild(fmtLine);
+
+  const presetRow = el('div', 'seg');
+  presetRow.style.marginBottom = '6px';
+  const fieldList = el('div');
+  fieldList.style.cssText =
+    'max-height:150px;overflow:auto;border:1px solid var(--sep);border-radius:9px;padding:6px 8px;' +
+    'scrollbar-width:thin;scrollbar-color:var(--sb) transparent;background:var(--hov)';
+  parseBox.appendChild(presetRow);
+  parseBox.appendChild(fieldList);
+  addBox.appendChild(parseBox);
+
+  const addBtns = el('div', 'btns');
+  const qrBtn = el('button', 'act xs', TEXT.account.actions.qr);
+  const saveBtn = el('button', 'act pri xs', TEXT.account.actions.save);
+  const testBtn = el('button', 'act xs', TEXT.account.actions.test);
+  addBtns.append(qrBtn, saveBtn, testBtn);
+  addBox.appendChild(addBtns);
+
+  const qrBox = el('div');
+  qrBox.style.cssText =
+    'display:none;margin-top:8px;padding:10px;border:1px solid var(--sep);border-radius:11px;' +
+    'background:var(--hov);text-align:center';
+  const qrImgWrap = el('div');
+  qrImgWrap.style.cssText =
+    'width:146px;height:146px;margin:0 auto 8px;padding:6px;border-radius:10px;' +
+    'background:#fff;display:flex;align-items:center;justify-content:center;position:relative;cursor:pointer';
+  const qrHint = el('div', 'hint');
+  qrHint.style.marginBottom = '6px';
+  qrHint.textContent = TEXT.qr.hint;
+  const qrCloseBtn = el('button', 'act xs', TEXT.qr.cancel);
+  qrBox.append(qrImgWrap, qrHint, qrCloseBtn);
+  addBox.appendChild(qrBox);
+  addBox.appendChild(el('div', 'hint', TEXT.account.hint));
+  poolSec.appendChild(addBox);
+
+  const poolMsg = el('div', 'msg');
+  poolSec.appendChild(poolMsg);
+
   const poolList = el('div');
-  poolList.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-bottom:8px';
+  poolList.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:6px';
   poolSec.appendChild(poolList);
-  // 错配提示挂在列表内部，随列表一起重绘
-  poolSec.appendChild(details(TEXT.pool.helpTitle, TEXT.pool.help));
-  body.appendChild(poolSec);
+  panes.pool.appendChild(poolSec);
+
+  /* ---- 折叠式加密备份与迁移 ---- */
+  const bakSec = section();
+  bakSec.classList.add('dashed-sec');
+  const bakDet = el('details');
+  bakDet.appendChild(el('summary', '', TEXT.backup.title));
+  const bakBtns = el('div', 'btns');
+  bakBtns.append(
+    mkBtn(
+      TEXT.backup.exportBtn,
+      async () => {
+        if (!overview().rows.length) {
+          say('⚠ ' + TEXT.backup.emptyPool, '#e6a23c');
+          return;
+        }
+        const pwd = prompt(TEXT.backup.pwdPromptExport);
+        if (pwd === null) return;
+        try {
+          const res = await exportEncryptedBackup(pwd);
+          let copied = false;
+          try {
+            await navigator.clipboard.writeText(res.text);
+            copied = true;
+          } catch {}
+          try {
+            const blob = new Blob([res.text], { type: 'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `bili-toolkit-backup-${new Date().toISOString().slice(0, 10)}.json`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          } catch {}
+          say('✅ ' + (copied ? TEXT.backup.exportedOk : TEXT.backup.exportedDownloaded), '#00a396');
+        } catch (e) {
+          say('❌ ' + TEXT.backup.failed + ((e && e.message) || e), '#f56c6c');
+        }
+      },
+      { className: 'act xs' }
+    ),
+    mkBtn(
+      TEXT.backup.importBtn,
+      async () => {
+        const raw = prompt(TEXT.backup.importPasteAsk);
+        if (!raw || !raw.trim()) return;
+        const pwd = prompt(TEXT.backup.pwdPromptImport);
+        if (pwd === null) return;
+        const applySettings = confirm(TEXT.backup.importApplySettings);
+        try {
+          const res = await importEncryptedBackup(raw, pwd, { applySettings });
+          renderPool();
+          dock.renderDot();
+          renderLive();
+          say(`✅ ${TEXT.backup.importedOk}+${res.added} / ↻${res.updated}`, '#00a396');
+        } catch (e) {
+          say('❌ ' + TEXT.backup.failed + ((e && e.message) || e), '#f56c6c');
+        }
+      },
+      { className: 'act xs' }
+    )
+  );
+  bakDet.append(bakBtns, el('div', 'hint', TEXT.backup.hint));
+  bakSec.appendChild(bakDet);
+  panes.pool.appendChild(bakSec);
+
+  /* ================================================================ *
+   * TAB 3：设置（2×2 行为开关 + 区域形态 + 4×4 运行诊断 + 使用说明）
+   * ================================================================ */
+  const swSec = section(TEXT.switches.title);
+  const chipGrid = el('div', 'chip-grid');
+  chipGrid.append(
+    makeChip(TEXT.switches.ui, store.isPatchUi(), (v) => {
+      store.setPatchUi(v);
+      afterChange(true);
+    }),
+    makeChip(TEXT.switches.prefetch, store.isPrefetch(), (v) => {
+      store.setPrefetch(v);
+      afterChange(false);
+    }),
+    makeChip(TEXT.switches.softLogout, store.isSoftLogout(), (v) => {
+      store.setSoftLogout(v);
+      afterChange(false);
+    }),
+    makeChip(
+      TEXT.switches.quickSwitch,
+      store.isQuickSwitch(),
+      (v) => {
+        store.setQuickSwitch(v);
+        dock.renderDot();
+      },
+      TEXT.switches.quickSwitchTip
+    )
+  );
+  swSec.appendChild(chipGrid);
+  panes.settings.appendChild(swSec);
+
+  const regSec = section(TEXT.region.title);
+  const rOpts = Object.entries(REGION_MODES).map(([k, v]) => ({ value: k, label: v.label, title: v.hint }));
+  regSec.appendChild(
+    row(
+      TEXT.region.label,
+      segmented(rOpts, store.getRegion(), (v) => {
+        store.setRegion(v);
+        afterChange(true);
+      })
+    )
+  );
+  regSec.appendChild(el('div', 'hint', TEXT.region.brief));
+  panes.settings.appendChild(regSec);
+
+  const diagSec = section();
+  const diagHead = el('div', 'lbl-row');
+  diagHead.appendChild(el('div', 'lbl', TEXT.diag.title));
+  const diagHookTag = el('span', 'tag muted', TEXT.diag.selfDead);
+  diagHookTag.id = ID + '-diag-hook';
+  diagHead.appendChild(diagHookTag);
+  diagSec.appendChild(diagHead);
+
+  const diagGrid = el('div', 'stat-grid');
+  diagGrid.id = ID + '-diag';
+  diagSec.appendChild(diagGrid);
+
+  const diagMsg = el('div', 'msg');
+  const diagBtns = el('div', 'diag-actions');
+  const debugBtn = el('button', 'act xs' + (isDebug() ? ' pri' : ''));
+  debugBtn.type = 'button';
+  debugBtn.title = TEXT.diag.debugTip;
+  const syncDebugBtn = () => {
+    const on = isDebug();
+    debugBtn.classList.toggle('pri', on);
+    debugBtn.textContent = on ? TEXT.diag.actions.debugOn : TEXT.diag.actions.debugOff;
+  };
+  syncDebugBtn();
+  debugBtn.addEventListener('click', () => {
+    const next = !isDebug();
+    store.setDebug(next);
+    setDebug(next);
+    syncDebugBtn();
+  });
+
+  diagBtns.append(
+    mkBtn(
+      TEXT.diag.actions.copyLog,
+      async () => {
+        try {
+          await navigator.clipboard.writeText(exportLog());
+          diagMsg.textContent = TEXT.account.states.copiedLog;
+          diagMsg.style.color = '#00a396';
+        } catch {
+          diagMsg.textContent = TEXT.account.states.copyFailed;
+          diagMsg.style.color = '#f56c6c';
+        }
+      },
+      { className: 'act xs' }
+    ),
+    mkBtn(
+      TEXT.diag.actions.clearCache,
+      () => {
+        resetCache();
+        renderLive();
+        renderDiag();
+      },
+      { className: 'act xs' }
+    ),
+    mkBtn(
+      TEXT.diag.actions.reprobe,
+      async () => {
+        diagMsg.textContent = TEXT.diag.retrying;
+        diagMsg.style.color = 'var(--fg)';
+        store.setStrategy(-1);
+        const r = await reprobe();
+        invalidateAfterSettingsChange();
+        renderPool();
+        diagMsg.textContent = r.ok ? '✅ ' + strategyLabel(r.strategy) : '❌ ' + r.reason;
+        diagMsg.style.color = r.ok ? '#00a396' : '#f56c6c';
+      },
+      { className: 'act xs', title: TEXT.diag.reprobeTip }
+    ),
+    debugBtn
+  );
+  diagSec.append(diagBtns, diagMsg);
+
+  const diagWarn = el('div', 'hint');
+  diagWarn.id = ID + '-diag-warn';
+  diagWarn.style.color = '#e6a23c';
+  diagSec.appendChild(diagWarn);
+  panes.settings.appendChild(diagSec);
+
+  const usageSec = section();
+  usageSec.classList.add('dashed-sec');
+  usageSec.appendChild(details(TEXT.usage.title, TEXT.usage.body));
+  panes.settings.appendChild(usageSec);
+
+  panel.append(panes.play, panes.pool, panes.settings);
+
+  /* ---------------- 账号池逻辑与交互 ---------------- */
+  const say = (text, color) => {
+    poolMsg.textContent = text;
+    poolMsg.style.color = color;
+  };
+  const sayInput = (text, color) => {
+    st.textContent = text;
+    st.style.color = color;
+  };
+
   let poolMismatchNodes = [];
-  /** 「登录中」标记节点：浏览器身份是异步的，确认对不上时要把它降级 */
   let currentTagNode = null;
-  /** 重绘序号：只有最后一次渲染的回包才允许画进列表 */
   let renderSeq = 0;
-  /** 一键导入按钮的重绘会把它换掉，用引用保存才能在异步回调里禁用同一个 */
   let autoImportBtn = null;
-  /* ---- 账号池渲染 ---- */
+
   function renderPool() {
     const o = overview();
+    poolBadge.textContent = String(o.rows.length);
     recheckAllBtn.style.display = o.rows.length > 1 ? '' : 'none';
+    if (!o.rows.length && !addOpen) setAddOpen(true);
+
     poolList.textContent = '';
     poolMismatchNodes = [];
     currentTagNode = null;
-    // 浏览器身份是异步拿的，而重绘可以被展开/切号/改借用源连续触发 ——
-    // 不加序号的话，先发的请求可能后到，把过期的结果画进当前列表。
+
     const token = ++renderSeq;
     overviewAsync()
       .then((full) => {
-        if (token !== renderSeq) return; // 已经有更新的渲染了，丢弃本次回包
+        if (token !== renderSeq) return;
         renderBrowserWho(full);
       })
       .catch(() => {});
 
     if (!o.rows.length) {
-      poolList.appendChild(el('div', 'hint', TEXT.pool.emptyHint));
+      const empty = el('div', 'hint', TEXT.pool.emptyHint);
+      empty.style.textAlign = 'center';
+      poolList.appendChild(empty);
       return o;
     }
 
-    // 说明条：借的不是当前登录号、或手动指定了借用源时，必须一眼看到，
-    // 否则用户会以为「我不是大会员所以没生效」
     if (o.borrowedFromOther) {
       const donor = o.rows.find((r) => r.id === o.borrowId);
       const name = donor ? donor.label || donor.uname || 'mid ' + donor.mid : '';
-      const tip = el('div', 'hint', '✨ ' + TEXT.pool.borrowOther + name);
-      tip.style.cssText =
-        'padding:6px 9px;border-radius:8px;background:rgba(0,163,150,.12);color:#00a396;font-weight:600;margin-bottom:4px';
+      const tip = el('div', 'banner', '✨ ' + TEXT.pool.borrowOther + name);
       poolList.appendChild(tip);
     } else if (o.borrowMode === 'manual') {
-      const tip = el('div', 'hint', '📌 ' + TEXT.pool.manualBorrow);
-      tip.style.cssText =
-        'padding:6px 9px;border-radius:8px;background:rgba(230,162,60,.12);color:#e6a23c;font-weight:600;margin-bottom:4px';
+      const tip = el('div', 'banner warn', '📌 ' + TEXT.pool.manualBorrow);
       poolList.appendChild(tip);
     }
 
@@ -398,10 +667,6 @@ function buildPanel(body) {
     return o;
   }
 
-  /**
-   * 一键把当前浏览器登录的账号导入池子。
-   * 放在 renderBrowserWho 之前声明，避免事件绑定时出现 TDZ 风险。
-   */
   async function doAutoImport() {
     if (autoImportBtn) autoImportBtn.disabled = true;
     say(TEXT.pool.states.importing, 'var(--fg)');
@@ -412,37 +677,25 @@ function buildPanel(body) {
       renderPool();
       return;
     }
-    // 名字默认用浏览器认出来的昵称，省得用户再点一次改名
     renamePoolAccount(r.id, (r.account && r.account.uname) || '');
+    setAddOpen(false);
     renderPool();
     highlightNew(r.id);
     say(TEXT.pool.states.imported, '#00a396');
   }
 
-  /**
-   * 浏览器当前登录身份与池子的关系。
-   *
-   * 三种情形分别对应三种文案，**都基于运行时探测**：
-   *   已在池中      → 凭证现成，直接给「用它借用」
-   * 不在池中但可读 → 一键导入
-   * 不在池中且读不到 → 只能从 DevTools 复制
-   * 「能不能读到 SESSDATA」不写死：不同浏览器 / 扩展 / 站点版本下都可能不同，
-   * 曾经就因为把它当成恒定事实而写过一份循环论证的 mock（见 findings §7）。
-   */
   function renderBrowserWho(full) {
     for (const node of poolMismatchNodes) node.remove();
     poolMismatchNodes = [];
 
-    // 动态同步每张卡片上的切号/登录按钮
     for (const card of poolList.querySelectorAll('[data-acc]')) {
       const id = card.dataset.acc;
-      const row = full.rows.find((r) => r.id === id);
-      if (!row) continue;
-      const isCur = full.browserMid && full.browserMid === row.mid;
+      const item = full.rows.find((r) => r.id === id);
+      if (!item) continue;
+      const isCur = full.browserMid && full.browserMid === item.mid;
       const btn = card.querySelector('[data-role="switch"]');
-      if (isCur && btn) {
-        btn.remove();
-      } else if (!isCur && btn) {
+      if (isCur && btn) btn.remove();
+      else if (!isCur && btn) {
         btn.textContent = full.browserMid ? TEXT.pool.actions.switchTo : TEXT.pool.actions.loginToBrowser;
       }
     }
@@ -450,7 +703,7 @@ function buildPanel(body) {
     if (!full.browserMid) {
       if (full.rows && full.rows.length) {
         const tip = el('div', 'hint', TEXT.pool.notLoggedInTip);
-        tip.style.cssText = 'color:#e6a23c;margin-bottom:6px';
+        tip.style.color = '#e6a23c';
         poolList.appendChild(tip);
         poolMismatchNodes.push(tip);
         if (currentTagNode) {
@@ -460,12 +713,10 @@ function buildPanel(body) {
       }
       return;
     }
-    // 池里记着的当前号与浏览器实际登录的对不上。
-    // 这时**不能只加一句提示** —— 卡片上那个「登录中」本身就是错的，
-    // 留着它等于让用户继续相信一个假状态。必须一起降级。
+
     if (full.browserMismatch) {
       const warn = el('div', 'hint', TEXT.pool.states.browserMismatch);
-      warn.style.cssText = 'color:#e6a23c;margin-bottom:4px';
+      warn.style.color = '#e6a23c';
       poolList.appendChild(warn);
       poolMismatchNodes.push(warn);
       if (currentTagNode) {
@@ -474,7 +725,6 @@ function buildPanel(body) {
       }
     }
 
-    // 若当前号不在池中，按探测结果提示导入；若已在池中，卡片本身已有完整信息，绝不重复显示
     if (!full.inPool) {
       if (full.canAutoImport) {
         const tip = el(
@@ -485,7 +735,7 @@ function buildPanel(body) {
         tip.style.color = '#00a396';
         poolList.appendChild(tip);
         poolMismatchNodes.push(tip);
-        const b = el('button', 'act pri', TEXT.pool.actions.autoImport);
+        const b = el('button', 'act pri xs', TEXT.pool.actions.autoImport);
         b.style.marginTop = '4px';
         b.addEventListener('click', doAutoImport);
         poolList.appendChild(b);
@@ -502,92 +752,101 @@ function buildPanel(body) {
 
   function poolRow(r, o) {
     const card = el('div');
-    card.dataset.acc = r.id; // 供「保存后高亮新账号」定位
+    card.dataset.acc = r.id;
     let borderCss = 'border:1px solid var(--sep);background:var(--hov);';
     if (r.isBorrow && o.borrowedFromOther) {
-      borderCss = 'border:1px solid rgba(0,163,150,.45);background:rgba(0,163,150,.04);';
+      borderCss = 'border:1px solid rgba(0,163,150,.45);background:rgba(0,163,150,.05);';
     } else if (r.isActive) {
       borderCss = 'border:1px solid rgba(0,180,216,.3);background:var(--hov);';
     }
-    card.style.cssText = borderCss + 'border-radius:10px;padding:8px 10px;';
-    const head = el('div');
-    head.style.cssText = 'display:flex;align-items:center;gap:7px';
+    card.style.cssText = borderCss + 'border-radius:11px;padding:8px 9px;';
+
+    const top = el('div');
+    top.style.cssText = 'display:flex;align-items:center;gap:7px';
 
     if (r.face) {
       const img = el('img', 'avatar');
       img.src = r.face;
       img.referrerPolicy = 'no-referrer';
       img.alt = '';
-      head.appendChild(img);
+      top.appendChild(img);
     } else {
       const init = (r.label || r.uname || (r.mid ? String(r.mid) : '?'))[0] || '?';
-      head.appendChild(el('div', 'avatar avatar-initial', init));
+      top.appendChild(el('div', 'avatar avatar-initial', init));
     }
 
-    const name = el('span', '', r.label || r.uname || 'mid ' + (r.mid || '?'));
+    const infoCol = el('div');
+    infoCol.style.cssText = 'flex:1;min-width:0';
+    const name = el('div', '', r.label || r.uname || 'mid ' + (r.mid || '?'));
     name.style.cssText =
-      'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:12px;font-weight:600';
-    head.appendChild(name);
+      'font-size:12px;font-weight:600;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    infoCol.appendChild(name);
+
+    const due = r.vip ? formatVipDue(r.vipDueDate) : { text: '', warn: false };
+    const meta = el('div');
+    meta.style.cssText =
+      'font-size:11px;line-height:1.25;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' +
+      (due.warn ? 'color:#e6a23c;opacity:.92' : 'opacity:.52');
+    meta.textContent = [r.uname && r.label ? r.uname : '', r.mid ? 'mid=' + r.mid : '', due.text]
+      .filter(Boolean)
+      .join(' · ');
+    infoCol.appendChild(meta);
+    top.appendChild(infoCol);
+
     const tags = el('div');
     tags.style.cssText = 'display:flex;align-items:center;gap:4px;flex-shrink:0';
     if (r.isActive) {
-      currentTagNode = mark('on', TEXT.pool.labels.current);
+      currentTagNode = el('span', 'tag on', TEXT.pool.labels.current);
       tags.appendChild(currentTagNode);
     }
     if (r.isBorrow) {
-      tags.appendChild(mark('borrow', TEXT.pool.labels.borrowed));
+      tags.appendChild(el('span', 'tag borrow', TEXT.pool.labels.borrowed));
     }
     if (r.invalid) {
-      const t = mark('warn', TEXT.pool.labels.invalid);
+      const t = el('span', 'tag warn', TEXT.pool.labels.invalid);
       t.title = TEXT.pool.states.invalidTip;
       tags.appendChild(t);
     } else if (r.stale && r.checkedAt) {
-      const t = mark('muted', TEXT.pool.states.stale);
+      const t = el('span', 'tag muted', TEXT.pool.states.stale);
       t.title = TEXT.pool.states.staleTip;
       tags.appendChild(t);
     }
-    const vip = el(
-      'span',
-      'tag ' + (r.vip ? 'vip' : r.invalid ? 'muted' : r.checkedAt ? 'plain' : 'muted'),
-      r.vip
-        ? TEXT.pool.labels.vip
-        : r.invalid
-          ? TEXT.pool.labels.plain
-          : r.checkedAt
+    tags.appendChild(
+      el(
+        'span',
+        'tag ' + (r.vip ? 'vip' : r.invalid ? 'muted' : r.checkedAt ? 'plain' : 'muted'),
+        r.vip
+          ? TEXT.pool.labels.vip
+          : r.invalid
             ? TEXT.pool.labels.plain
-            : TEXT.pool.labels.unknown
+            : r.checkedAt
+              ? TEXT.pool.labels.plain
+              : TEXT.pool.labels.unknown
+      )
     );
-    tags.appendChild(vip);
-    head.appendChild(tags);
-    card.appendChild(head);
+    top.appendChild(tags);
+    card.appendChild(top);
 
-    const meta = el('div');
-    meta.style.cssText = 'font-size:10.5px;opacity:.5;margin-top:2px';
-    meta.textContent = [r.uname && r.label ? r.uname : '', r.mid ? 'mid=' + r.mid : '']
-      .filter(Boolean)
-      .join(' · ');
-    card.appendChild(meta);
     const acts = el('div');
     acts.style.cssText = 'display:flex;gap:4px;margin-top:7px;flex-wrap:wrap;align-items:center';
 
     const isBrowserCurrent = o.browserMid && o.browserMid === r.mid;
     if (!isBrowserCurrent) {
       const switchText = o.browserMid ? TEXT.pool.actions.switchTo : TEXT.pool.actions.loginToBrowser;
-      const b = el('button', 'act' + (o.canWrite ? ' pri' : ''), switchText);
+      const b = el('button', 'act xs' + (o.canWrite ? ' pri' : ''), switchText);
       b.dataset.role = 'switch';
       b.disabled = !o.canWrite;
       if (!o.canWrite) b.title = TEXT.pool.states.switchUnsupported;
       b.addEventListener('click', () => doSwitch(r.id));
       acts.appendChild(b);
     }
-    // 只有拥有大会员权益的账号才提供「用它借用」；非会员账号无权益可借，避免误导
     if (r.vip && !r.isBorrow) {
-      const b = el('button', 'act', TEXT.pool.actions.useAsBorrow);
+      const b = el('button', 'act xs', TEXT.pool.actions.useAsBorrow);
       b.addEventListener('click', () => doBorrow(r.id));
       acts.appendChild(b);
     }
     if (o.borrowMode === 'manual' && r.isBorrow) {
-      const b = el('button', 'act', TEXT.pool.actions.autoBorrow);
+      const b = el('button', 'act xs', TEXT.pool.actions.autoBorrow);
       b.title = TEXT.pool.states.autoBorrowTip;
       b.addEventListener('click', () => doAutoBorrow());
       acts.appendChild(b);
@@ -595,18 +854,17 @@ function buildPanel(body) {
 
     const mgmt = el('div');
     mgmt.style.cssText = 'display:flex;gap:4px;margin-left:auto';
-    mgmt.appendChild(
-      mkBtn(TEXT.pool.actions.recheck, () => doRecheck(r.id), { title: TEXT.pool.states.recheckTip })
+    mgmt.append(
+      mkBtn(TEXT.pool.actions.recheck, () => doRecheck(r.id), {
+        className: 'act xs',
+        title: TEXT.pool.states.recheckTip
+      }),
+      mkBtn(TEXT.pool.actions.rename, () => doRename(r.id), { className: 'act xs' }),
+      mkBtn(TEXT.pool.actions.remove, () => doForget(r.id), { className: 'act xs' })
     );
-    mgmt.appendChild(mkBtn(TEXT.pool.actions.rename, () => doRename(r.id)));
-    mgmt.appendChild(mkBtn(TEXT.pool.actions.remove, () => doForget(r.id)));
     acts.appendChild(mgmt);
     card.appendChild(acts);
     return card;
-  }
-
-  function mark(kind, text) {
-    return el('span', 'tag ' + kind, text);
   }
 
   const doRecheck = async (id) => {
@@ -626,12 +884,14 @@ function buildPanel(body) {
 
   const doBorrow = (id) => {
     useAsBorrowSource(id);
+    afterChange(true);
     renderPool();
     say(TEXT.pool.states.borrowSet, '#00a396');
   };
 
   const doAutoBorrow = () => {
     useAutoBorrowSource();
+    afterChange(true);
     renderPool();
     say(TEXT.pool.states.borrowAuto, '#00a396');
   };
@@ -655,7 +915,7 @@ function buildPanel(body) {
   const doSwitch = async (id) => {
     const isLogin = !overview().browserMid;
     const confirmMsg = isLogin ? TEXT.pool.confirms.loginToBrowser : TEXT.pool.confirms.switch;
-    if (!confirm(confirmMsg)) return;
+    if (!store.isQuickSwitch() && !confirm(confirmMsg)) return;
     say(TEXT.pool.states.switching, 'var(--fg)');
     const r = await switchLoginTo(id);
     if (!r.ok) {
@@ -663,15 +923,13 @@ function buildPanel(body) {
       return;
     }
     renderPool();
-    // r.reason 非空说明有字段没写进去：仍刷新，但必须让用户看见「不完整」
     const warn = r.reason ? ' · ⚠ ' + TEXT.pool.states.switchPartial : '';
     if (r.needReload) {
-      // 首屏 SSR 里嵌着旧身份，不刷新的话界面还是旧号，且会先播一次低画质
       say(
         TEXT.pool.states.switched + (r.stale.length ? ' · ' + TEXT.pool.states.switchDeleted : '') + warn,
         '#00a396'
       );
-      setTimeout(() => location.reload(), 1200);
+      setTimeout(() => location.reload(), 900);
     } else {
       say(
         (r.reason ? '⚠ ' + r.reason : TEXT.pool.states.switchSelf) + warn,
@@ -680,11 +938,9 @@ function buildPanel(body) {
     }
   };
 
-  // 暴露给 toggle：面板每次展开都要重新读一遍池子（期间可能已被改过）
   rerenderPool = renderPool;
-  renderPool();
 
-  /* ---- 解析逻辑 ---- */
+  /* ---- Cookie 解析逻辑 ---- */
   let parsedFields = null;
   let chosen = new Set();
 
@@ -695,26 +951,20 @@ function buildPanel(body) {
     for (const k of sortFields(Object.keys(parsedFields))) {
       const t = tierOf(k);
       const isAuto = t.tier === 'auto';
-
-      // 设备字段之前插一条分隔说明：它们不是「漏选了」，是「不需要选」
       if (isAuto && !inAuto) {
         inAuto = true;
         const sep = el('div', 'hint', TEXT.account.presetsHint);
-        sep.style.cssText = 'margin:6px 0 2px;opacity:.5';
+        sep.style.cssText = 'margin:5px 0 2px;opacity:.55';
         fieldList.appendChild(sep);
       }
-
       const lab = el('label');
       lab.style.cssText =
-        'display:flex;align-items:center;gap:6px;font-size:11.5px;padding:2px 0;' +
-        (isAuto ? 'opacity:.45;cursor:default' : 'cursor:pointer');
+        'display:flex;align-items:center;gap:6px;font-size:12px;padding:2px 0;' +
+        (isAuto ? 'opacity:.5;cursor:default' : 'cursor:pointer');
       const cb = el('input');
       cb.type = 'checkbox';
       cb.checked = chosen.has(k);
-      if (isAuto) {
-        // 默认不选，但仍允许手动勾 —— 保守派用户要留设备字段时用得上
-        cb.style.cursor = 'pointer';
-      }
+      if (isAuto) cb.style.cursor = 'pointer';
       cb.addEventListener('change', () => {
         cb.checked ? chosen.add(k) : chosen.delete(k);
         updateTaFromChoice();
@@ -753,7 +1003,6 @@ function buildPanel(body) {
       sayInput('⚠ ' + TEXT.account.states.parseFail, '#e6a23c');
       return;
     }
-    // 已经是干净 Cookie 字符串时不必再筛选，直接采用
     parsedFields = fields;
     chosen = new Set(pickFields(fields, 'essential'));
     parseBox.style.display = '';
@@ -843,16 +1092,8 @@ function buildPanel(body) {
       msg(
         '✅ ' +
           (r.account.uname || '?') +
-          '（mid=' +
-          r.account.mid +
-          '）\n' +
-          '会员：' +
+          ' · ' +
           vip +
-          '\n' +
-          strategyLabel(r.strategy) +
-          '\n' +
-          '本机账号：' +
-          ((r.aAccount && r.aAccount.uname) || '未登录') +
           '\n' +
           (save
             ? r.isNew
@@ -860,7 +1101,7 @@ function buildPanel(body) {
                 ? TEXT.account.states.savedNotLoggedIn
                 : TEXT.account.states.savedNote
               : TEXT.account.states.savedTwice
-            : ''),
+            : strategyLabel(r.strategy)),
         r.account.vipStatus === 1 ? '#00a396' : '#e6a23c'
       );
       if (save) {
@@ -869,8 +1110,8 @@ function buildPanel(body) {
         chosen = new Set();
         parseBox.style.display = 'none';
         updateTaAction();
+        setAddOpen(false);
         renderPool();
-        // 池子在输入框下方，不主动指过去的话用户会以为「保存了但没反应」
         highlightNew(r.id);
       }
     } else {
@@ -878,7 +1119,6 @@ function buildPanel(body) {
     }
   };
 
-  /** 新加入的账号闪一下边框，让「保存 → 进池子」这件事被看见 */
   function highlightNew(id) {
     const card = poolList.querySelector('[data-acc="' + id + '"]');
     if (!card) return;
@@ -917,7 +1157,7 @@ function buildPanel(body) {
     const res = await fetchQrCode();
     if (!res.ok) {
       qrImgWrap.textContent = '';
-      const errEl = el('div', 'hint', res.error || '获取失败');
+      const errEl = el('div', 'hint', res.error || TEXT.qr.refresh);
       errEl.style.color = '#f56c6c';
       qrImgWrap.appendChild(errEl);
       qrHint.textContent = TEXT.qr.refresh;
@@ -960,6 +1200,7 @@ function buildPanel(body) {
         stopQr();
         say(TEXT.qr.confirmed, '#00a396');
         const saved = await saveAndApplyScannedAccount(p.cookie);
+        setAddOpen(false);
         renderPool();
         if (saved.ok) {
           highlightNew(saved.id);
@@ -988,106 +1229,11 @@ function buildPanel(body) {
   });
   qrCloseBtn.addEventListener('click', stopQr);
 
-  const qc = quickCheck();
-  sayInput(
-    qc.ok ? (qc.warn ? '⚠ 建议补齐：\n' + qc.warn : TEXT.account.states.complete) : '⚠ ' + qc.msg,
-    qc.ok ? (qc.warn ? '#e6a23c' : 'var(--fg)') : '#e6a23c'
-  );
-
-  /* --- 加密备份与迁移 --- */
-  const bak = section(TEXT.backup.title);
-  const bakBtns = el('div', 'btns');
-  bakBtns.append(
-    mkBtn(TEXT.backup.exportBtn, async () => {
-      if (!overview().rows.length) {
-        say('⚠ ' + TEXT.backup.emptyPool, '#e6a23c');
-        return;
-      }
-      const pwd = prompt(TEXT.backup.pwdPromptExport);
-      if (pwd === null) return;
-      try {
-        const res = await exportEncryptedBackup(pwd);
-        let copied = false;
-        try {
-          await navigator.clipboard.writeText(res.text);
-          copied = true;
-        } catch {}
-        try {
-          const blob = new Blob([res.text], { type: 'application/json;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `bili-toolkit-backup-${new Date().toISOString().slice(0, 10)}.json`;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
-        } catch {}
-        say('✅ ' + (copied ? TEXT.backup.exportedOk : TEXT.backup.exportedDownloaded), '#00a396');
-      } catch (e) {
-        say('❌ ' + TEXT.backup.failed + ((e && e.message) || e), '#f56c6c');
-      }
-    }),
-    mkBtn(TEXT.backup.importBtn, async () => {
-      const raw = prompt(TEXT.backup.importPasteAsk);
-      if (!raw || !raw.trim()) return;
-      const pwd = prompt(TEXT.backup.pwdPromptImport);
-      if (pwd === null) return;
-      const applySettings = confirm(TEXT.backup.importApplySettings);
-      try {
-        const res = await importEncryptedBackup(raw, pwd, { applySettings });
-        renderPool();
-        dock.renderDot();
-        renderLive();
-        say(`✅ ${TEXT.backup.importedOk}+${res.added} / ↻${res.updated}`, '#00a396');
-      } catch (e) {
-        say('❌ ' + TEXT.backup.failed + ((e && e.message) || e), '#f56c6c');
-      }
-    })
-  );
-  bak.appendChild(bakBtns);
-  body.appendChild(bak);
-
-  /* --- 诊断 --- */
-  const diag = section(TEXT.diag.title);
-  const dbox = el('div', 'stats');
-  dbox.id = ID + '-diag';
-  diag.appendChild(dbox);
-  const db = el('div', 'btns');
-  db.append(
-    mkBtn(TEXT.diag.actions.copyLog, async () => {
-      try {
-        await navigator.clipboard.writeText(exportLog());
-        say(TEXT.account.states.copiedLog, '#00a396');
-      } catch {
-        say(TEXT.account.states.copyFailed, '#f56c6c');
-      }
-    }),
-    mkBtn(TEXT.diag.actions.clearCache, () => {
-      resetCache();
-      renderLive();
-    }),
-    mkBtn(
-      TEXT.diag.actions.reprobe,
-      async () => {
-        say(TEXT.diag.retrying, 'var(--fg)');
-        store.setStrategy(-1);
-        const r = await reprobe();
-        invalidateAfterSettingsChange();
-        renderPool();
-        say(r.ok ? '✅ ' + strategyLabel(r.strategy) : '❌ ' + r.reason, r.ok ? '#00a396' : '#f56c6c');
-      },
-      { title: TEXT.diag.reprobeTip }
-    )
-  );
-  diag.appendChild(db);
-  if (cookieProblem() || stats.lastError) {
-    const w = el('div', 'hint', stats.lastError || cookieProblem());
-    w.style.color = '#e6a23c';
-    diag.appendChild(w);
-  }
-  body.appendChild(diag);
-
+  // 初始化 Tab 与各区内容（空池首次打开直达账号页）
+  switchTab(overview().rows.length ? 'play' : 'pool');
+  renderLive();
+  renderPool();
   renderDiag();
-  return { renderLive, renderDiag, say };
 }
 
 /* ---------------- 实时刷新 ---------------- */
@@ -1106,18 +1252,38 @@ function renderLive() {
   hero.appendChild(
     el('div', 'sub', c ? (c.fromCache ? TEXT.live.cache : TEXT.live.live) : s.note || TEXT.live.idle)
   );
+  if (c && c.cdnScore !== null && c.cdnScore !== undefined) {
+    const right = el('div', 'hero-right');
+    if (c.cdnScore <= 0) {
+      right.appendChild(el('span', 'tag on', TEXT.live.officialCdn));
+    } else if (c.cdnScore >= 2) {
+      right.appendChild(el('span', 'tag borrow', TEXT.live.pcdn));
+    }
+    if (right.children.length) hero.appendChild(right);
+  }
   box.appendChild(hero);
 
-  const g = el('div', 'live');
-  const put = (k, v) => {
-    g.appendChild(el('div', 'k', k));
-    g.appendChild(el('div', 'v', v));
+  const g = el('div', 'live-grid');
+  const put = (k, v, full = false) => {
+    const item = el('div', 'kv' + (full ? ' full' : ''));
+    item.appendChild(el('span', 'k', k));
+    const val = el('span', 'v', v);
+    val.title = v;
+    item.appendChild(val);
+    g.appendChild(item);
   };
+  const codecText = c
+    ? [codecName(c.codec), formatBitrate(c.kbps)].filter((x) => x && x !== '—').join(' · ') || '—'
+    : '—';
   put(TEXT.live.resolution, c && c.width ? c.width + '×' + c.height : '—');
-  put(TEXT.live.codec, c ? codecName(c.codec) : '—');
-  put(TEXT.live.bitrate, c && c.kbps ? c.kbps + ' kbps' : '—');
-  put(TEXT.live.options, c && c.formats && c.formats.length ? c.formats.map(qualityName).join(' / ') : '—');
-  put(TEXT.live.endpoint, stats.lastEndpoint || '—');
+  put(TEXT.live.codec, codecText);
+  put(TEXT.live.audio, (c && c.audioLabel) || '—');
+  put(TEXT.live.cdn, (c && c.cdnHost) || '—');
+  put(
+    TEXT.live.options,
+    c && c.formats && c.formats.length ? c.formats.map(qualityName).join(' / ') : '—',
+    true
+  );
   box.appendChild(g);
 }
 
@@ -1127,10 +1293,10 @@ function renderDiag() {
   box.textContent = '';
   const c = cacheStats();
   const put = (k, v) => {
-    const s = el('span', 's');
-    s.appendChild(el('span', 'k', k));
-    s.appendChild(el('span', 'v', String(v)));
-    box.appendChild(s);
+    const cell = el('div', 'stat-box');
+    cell.appendChild(el('div', 'n', String(v)));
+    cell.appendChild(el('div', 'l', k));
+    box.appendChild(cell);
   };
   put(TEXT.diag.ok, stats.proxyOk);
   put(TEXT.diag.fallback, stats.proxyFail);
@@ -1138,30 +1304,44 @@ function renderDiag() {
   put(TEXT.diag.coalesced, c.coalesced);
 
   pingHook();
-  const sc = getHookSelfCheck();
-  const hits = stats.proxyOk + stats.cacheServed;
-  const s2 = el('span', 's');
-  s2.appendChild(el('span', 'k', TEXT.diag.selfCheck));
-  let txt = TEXT.diag.selfDead;
-  let warn = true;
-  if (sc) {
-    warn = !sc.playinfoHooked;
-    const borrowActive = sc.canBorrow !== undefined ? sc.canBorrow : sc.hidePlayinfo;
-    txt = !sc.playinfoHooked
-      ? TEXT.diag.selfNoPlayinfo
-      : !borrowActive
-        ? (hits ? TEXT.diag.selfPlayinfoNotNeeded : TEXT.diag.selfNoBorrow).replace('{n}', hits)
-        : !hits
-          ? TEXT.diag.selfNoIntercept
-          : (sc.playinfoHidden ? TEXT.diag.selfOk : TEXT.diag.selfPlayinfoOff).replace('{n}', hits);
+  const hookTag = document.getElementById(ID + '-diag-hook');
+  if (hookTag) {
+    const sc = getHookSelfCheck();
+    const hits = stats.proxyOk + stats.cacheServed;
+    let txt = TEXT.diag.selfDead;
+    let cls = 'tag warn';
+    if (sc) {
+      const borrowActive = sc.canBorrow !== undefined ? sc.canBorrow : sc.hidePlayinfo;
+      if (!sc.playinfoHooked) {
+        txt = TEXT.diag.selfNoPlayinfo;
+        cls = 'tag warn';
+      } else if (!borrowActive) {
+        txt = (hits ? TEXT.diag.selfPlayinfoNotNeeded : TEXT.diag.selfNoBorrow).replace('{n}', hits);
+        cls = 'tag plain';
+      } else if (!hits) {
+        txt = TEXT.diag.selfNoIntercept;
+        cls = 'tag plain';
+      } else if (sc.playinfoHidden) {
+        txt = TEXT.diag.selfOk.replace('{n}', hits);
+        cls = 'tag on';
+      } else {
+        txt = TEXT.diag.selfPlayinfoOff.replace('{n}', hits);
+        cls = 'tag borrow';
+      }
+    }
+    hookTag.className = cls;
+    hookTag.textContent = txt;
+    hookTag.title = sc
+      ? TEXT.diag.selfCheckTip + TEXT.diag.selfHookForward.replace('{n}', sc.intercepted)
+      : TEXT.diag.selfCheckTip;
   }
-  const v2 = el('span', 'v', txt);
-  if (warn) v2.style.color = '#e6a23c';
-  s2.appendChild(v2);
-  s2.title = sc
-    ? TEXT.diag.selfCheckTip + TEXT.diag.selfHookForward.replace('{n}', sc.intercepted)
-    : TEXT.diag.selfCheckTip;
-  box.appendChild(s2);
+
+  const warnNode = document.getElementById(ID + '-diag-warn');
+  if (warnNode) {
+    const msg = stats.lastError || cookieProblem();
+    warnNode.textContent = msg || '';
+    warnNode.style.display = msg ? '' : 'none';
+  }
 }
 
 /* ---------------- 挂载与开关 ---------------- */
@@ -1171,14 +1351,17 @@ function toggle(force) {
   const p = root.querySelector('.panel');
   p.classList.toggle('show', open);
   if (open) {
+    if (syncHeaderPower) syncHeaderPower();
+    if (syncReloadBanner) syncReloadBanner();
     if (rerenderPool) rerenderPool();
     renderLive();
     renderDiag();
-    if (!tickTimer)
+    if (!tickTimer) {
       tickTimer = setInterval(() => {
-        renderLive();
-        renderDiag();
+        if (activeTab === 'play') renderLive();
+        if (activeTab === 'settings') renderDiag();
       }, 1000);
+    }
   } else if (tickTimer) {
     clearInterval(tickTimer);
     tickTimer = null;
@@ -1201,13 +1384,7 @@ export function mountPanel() {
   root = document.createElement('div');
   root.id = ID;
   root.innerHTML = `
-    <div class="panel glass">
-      <div class="head">
-        <div class="title"></div>
-        <div class="ver"></div>
-        <div class="x" title="收起">✕</div>
-      </div>
-    </div>
+    <div class="panel glass"></div>
     <div class="dock-wrap">
       <div class="dock-tray glass"></div>
       <div class="dot glass" role="button" tabindex="0"><div class="face"></div></div>
@@ -1215,10 +1392,8 @@ export function mountPanel() {
   (document.body || document.documentElement).appendChild(root);
 
   const panel = root.querySelector('.panel');
-  const api = buildPanel(panel);
-  root.querySelector('.title').textContent = TITLE;
-  root.querySelector('.ver').textContent = 'v' + VERSION;
-  root.querySelector('.x').addEventListener('click', () => toggle(false));
+  buildPanel(panel);
+
   const dot = root.querySelector('.dot');
   dot.addEventListener('click', () => toggle());
   dot.addEventListener('keydown', (e) => {
@@ -1231,7 +1406,6 @@ export function mountPanel() {
   if (wrap) {
     wrap.addEventListener('mouseenter', () => dock.renderDockTray());
   }
-  void api;
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && open) {
@@ -1261,6 +1435,7 @@ export function mountPanel() {
 /** 菜单命令统一走这里，避免出现第二份配置界面 */
 export function openPanel() {
   mountPanel();
+  if (switchTabFn && !overview().rows.length) switchTabFn('pool');
   toggle(true);
 }
 
@@ -1268,6 +1443,7 @@ export function openPanel() {
 export function refreshPanel() {
   if (!root) return;
   dock.renderDot();
+  if (syncHeaderPower) syncHeaderPower();
   if (open) {
     if (rerenderPool) rerenderPool();
     renderLive();

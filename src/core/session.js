@@ -246,7 +246,8 @@ export async function probeIdentity(cookie, opts = {}) {
       uname: json.data.uname || '',
       face: json.data.face || '',
       vipStatus: vip.vipStatus,
-      vipType: vip.vipType
+      vipType: vip.vipType,
+      vipDueDate: vip.vipDueDate || 0
     };
 
     if (adopt) {

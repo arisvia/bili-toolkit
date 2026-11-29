@@ -18,13 +18,17 @@ import { DEFAULTS } from '../config.js';
 const KEYS = {
   // 扁平：设置项
   enabled: 'b.enabled',
+  borrowScope: 'b.borrowScope',
   patchUi: 'b.patchUi',
   softLogout: 'b.softLogout',
   prefetch: 'b.prefetch',
+  quickSwitch: 'b.quickSwitch',
   quality: 'b.quality',
   liveQn: 'b.liveQn',
   region: 'b.region',
   codec: 'b.codec',
+  audioPref: 'b.audioPref',
+  cdnMode: 'b.cdnMode',
   preferCdn: 'b.preferCdn',
   cacheTtlMs: 'b.cacheTtlMs',
   debug: 'b.debug',
@@ -62,13 +66,17 @@ function readBool(key, fallback) {
 /** 跨标签页同步需要监听的存储键集合 */
 export const SYNC_KEYS = [
   KEYS.enabled,
+  KEYS.borrowScope,
   KEYS.patchUi,
   KEYS.softLogout,
   KEYS.prefetch,
+  KEYS.quickSwitch,
   KEYS.quality,
   KEYS.liveQn,
   KEYS.region,
   KEYS.codec,
+  KEYS.audioPref,
+  KEYS.cdnMode,
   KEYS.preferCdn,
   KEYS.pool
 ];
@@ -78,6 +86,9 @@ export const store = {
   isEnabled: () => readBool(KEYS.enabled, DEFAULTS.enabled),
   setEnabled: (v) => write(KEYS.enabled, !!v),
 
+  getBorrowScope: () => String(read(KEYS.borrowScope, DEFAULTS.borrowScope) || 'all'),
+  setBorrowScope: (v) => write(KEYS.borrowScope, String(v || 'all')),
+
   isPatchUi: () => readBool(KEYS.patchUi, DEFAULTS.patchUi),
   setPatchUi: (v) => write(KEYS.patchUi, !!v),
 
@@ -86,6 +97,9 @@ export const store = {
 
   isSoftLogout: () => readBool(KEYS.softLogout, DEFAULTS.softLogout),
   setSoftLogout: (v) => write(KEYS.softLogout, !!v),
+
+  isQuickSwitch: () => readBool(KEYS.quickSwitch, DEFAULTS.quickSwitch),
+  setQuickSwitch: (v) => write(KEYS.quickSwitch, !!v),
 
   getQuality: () => String(read(KEYS.quality, 'max')),
   setQuality: (v) => write(KEYS.quality, String(v)),
@@ -99,8 +113,22 @@ export const store = {
   getCodec: () => String(read(KEYS.codec, DEFAULTS.codec || 'auto')),
   setCodec: (v) => write(KEYS.codec, String(v)),
 
-  isPreferCdn: () => readBool(KEYS.preferCdn, DEFAULTS.preferCdn),
-  setPreferCdn: (v) => write(KEYS.preferCdn, !!v),
+  getAudioPref: () => String(read(KEYS.audioPref, DEFAULTS.audioPref || 'hi')),
+  setAudioPref: (v) => write(KEYS.audioPref, String(v || 'hi')),
+
+  getCdnMode: () => {
+    const mode = read(KEYS.cdnMode, null);
+    if (mode) return String(mode);
+    return readBool(KEYS.preferCdn, DEFAULTS.preferCdn) ? 'auto' : 'off';
+  },
+  setCdnMode: (v) => {
+    const mode = String(v || 'off');
+    write(KEYS.cdnMode, mode);
+    write(KEYS.preferCdn, mode !== 'off');
+  },
+
+  isPreferCdn: () => store.getCdnMode() !== 'off',
+  setPreferCdn: (v) => store.setCdnMode(v ? 'auto' : 'off'),
 
   // TTL 是常量，不是设置项。这里原本有 setCacheTtl() 但没人调用 ——
   // 界面上没有这个控件，写进存储的值永远等于 DEFAULTS.cacheTtlMs，

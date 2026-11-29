@@ -697,6 +697,37 @@ console.log('[11] 软登出凭据保活拦截');
   win.__teardown();
 }
 
+console.log('\n[12] 播放器就地重载与直通态被动流采集');
+{
+  let reloadCalls = 0;
+  let passiveMsg = null;
+  const env = makeEnv({}, (msg) => {
+    if (msg.type === 'passiveMedia') {
+      passiveMsg = msg;
+      return null;
+    }
+    return { passthrough: true };
+  });
+  const origPost = env.win.postMessage;
+  env.win.postMessage = (data, target) => {
+    if (data && data.type === 'passiveMedia') passiveMsg = data;
+    return origPost(data, target);
+  };
+  env.win.player = {
+    reload() {
+      reloadCalls++;
+    }
+  };
+  env.win.__dispatch({ type: 'reloadPlayer', token: TOKEN });
+  check('reloadPlayer 触发 window.player.reload()', reloadCalls === 1, reloadCalls);
+
+  const resp = await env.win.fetch('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1PASS&cid=1');
+  await resp.text();
+  await sleep(20);
+  check('直通态 fetch 被动上报 passiveMedia', !!passiveMsg && passiveMsg.url.includes('BV1PASS'), passiveMsg);
+  env.win.__teardown();
+}
+
 allTeardowns.forEach((fn) => fn());
 
 console.log('');

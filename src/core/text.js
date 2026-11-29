@@ -11,6 +11,13 @@
  */
 
 export const TEXT = {
+  /* --- 顶部导航 --- */
+  tabs: {
+    play: '播放',
+    pool: '账号',
+    settings: '设置'
+  },
+
   /* --- 实时状态 --- */
   liveTitle: '当前播放',
   live: {
@@ -20,8 +27,14 @@ export const TEXT = {
     resolution: '分辨率',
     codec: '编码',
     bitrate: '码率',
-    options: '可选档位',
-    endpoint: '来源'
+    audio: '音轨',
+    cdn: '节点',
+    options: '可选',
+    endpoint: '来源',
+    officialCdn: '官源 CDN',
+    pcdn: 'PCDN',
+    reloadBanner: '设置已更新，重载播放流生效',
+    reloadNow: '立即重载'
   },
 
   /* --- 当前播放流导出 --- */
@@ -30,9 +43,9 @@ export const TEXT = {
     empty: '播放或切换清晰度后显示可用音视频流',
     videoLabel: '视频流',
     audioLabel: '音频流',
-    copyVideo: '复制视频直链',
-    copyAudio: '复制音频直链',
-    copyFfmpeg: '复制 FFmpeg',
+    copyVideo: '复制视频',
+    copyAudio: '复制音频',
+    copyFfmpeg: 'FFmpeg',
     copyAria2: '复制 Aria2',
     copied: '已复制到剪贴板',
     copyFailed: '复制失败，请检查剪贴板权限',
@@ -40,27 +53,25 @@ export const TEXT = {
     dashOnlyHint: 'DASH 为音视频分离流，合并播放需 FFmpeg'
   },
 
-  /* --- 画质 --- */
+  /* --- 取流策略 --- */
+  strategyTitle: '取流策略',
+  scope: {
+    label: '借用范围',
+    tip: '按场景控制是否借用大会员，减少不必要请求',
+    presets: {
+      all: '全部',
+      ogv: '仅番剧',
+      video: '仅视频'
+    }
+  },
   quality: {
     title: '画质请求',
-    video: '视频 / 番剧',
-    live: '直播',
-    // 主界面只留一句，完整说明在折叠区
-    brief: '向上请求，不代表一定拿得到',
-    detail: [
-      '两个条件同时成立才有 4K：',
-      '',
-      '· Cookie 决定响应里有没有 4K 流',
-      '· 本档位决定播放器选哪一路',
-      '',
-      '实测：',
-      '匿名请求时 dash 里最大只有 480P；',
-      '换成会员账号后，若档位仍停在低档，播放器也只播低档。'
-    ].join('\n')
+    video: '画质上限',
+    live: '直播画质',
+    brief: '向上请求，实际画质取决于借用号权益'
   },
-  /* --- 视频编码偏好 --- */
   codec: {
-    label: '编码',
+    label: '编码偏好',
     presets: {
       auto: '默认',
       av1: 'AV1',
@@ -72,68 +83,51 @@ export const TEXT = {
       av1: '优先 AV1 编码（画质好、效率高）',
       hevc: '优先 HEVC 编码（主流硬解、发热低）',
       avc: '兼容 AVC 编码（H.264，兼容性高）'
-    },
-    detailTitle: '不同编码的区别',
-    detail: [
-      '在同一画质档位下优先重排指定编码；若片源未提供或设备不支持则自动回退。',
-      '',
-      '· 优先 AV1：最新下一代编码，压缩效率最高、画质最佳，支持现代显卡硬解（通常见于 1080P 及以下）。',
-      '· 优先 HEVC (H.265)：主流现代编码，画质好且绝大多数设备支持硬解，播放发热量小（4K 及 HDR 通常由此提供）。',
-      '· 兼容 AVC (H.264)：传统兼容编码，老设备兼容性最好，但码率极大。',
-      '· 默认：完全沿用 B 站官方返回的原始排布顺序。',
-      '',
-      '提示：本设置仅重排响应内的流顺序，最终播放所选编码以播放器实际请求为准。'
-    ].join('\n')
+    }
   },
+  audio: {
+    label: '音频策略',
+    tip: '部分无杜比解码设备可选「避杜比」防止无声',
+    presets: {
+      hi: '高码率',
+      auto: '默认',
+      nodolby: '避杜比'
+    }
+  },
+  cdn: {
+    label: '官源 CDN',
+    tip: '优选官源 UPOS 镜像并将 PCDN 降权到末尾',
+    presets: {
+      off: '关',
+      auto: '自动',
+      ali: '阿里',
+      cos: '腾讯',
+      hw: '华为'
+    }
+  },
+
   /* --- 区域 --- */
   region: {
     title: '区域形态',
-    label: '地区',
-    brief: {
-      off: '跟随 B 站返回',
-      hkmo: '按港澳台渲染',
-      tw: '按台湾渲染',
-      cn: '按中国大陆渲染'
-    },
-    detailTitle: '能改什么 · 不能改什么',
-    detail: [
-      '【改得了】',
-      '页面上的地区提示、版权横幅、分区入口，按所选地区渲染。',
-      '',
-      '【改不了】',
-      '服务端按 IP 判定的授权。实测 geoip 的 9 种取值对 nav',
-      '毫无影响 ——「切到港澳台」不等于「能看」。',
-      '',
-      '【真要解锁】自己挂代理，按域名分流：',
-      '',
-      '  代理  api.bilibili.com、api.live.bilibili.com',
-      '  直连  *.bilivideo.com、*.bilivideo.cn、',
-      '        *.mountaintoys.cn',
-      '',
-      '直连的是视频字节，代理就卡；走代理的只是几十 KB 的',
-      'playurl JSON —— 它决定服务端给你哪套 CDN。',
-      '',
-      '港澳台独占内容境内没有资源，只能走境外 CDN，慢是',
-      '物理限制。'
-    ].join('\n')
+    label: '地区渲染',
+    brief: '仅改前端区域展示；服务端按 IP 授权需配合代理分流。'
   },
 
   /* --- 账号池 --- */
   pool: {
     title: '账号池',
-    brief: '登录用哪个号、权益借哪个号，可以不是同一个',
-    emptyHint: '池子是空的，粘一个账号 Cookie 进来开始',
-    /** 借用源不是当前登录号时的提示，末尾会接上借用方的名字 */
-    borrowOther: '当前登录号没有大会员，已借用 ',
-    manualBorrow: '正在用手动指定的账号借用权益',
-    /** 浏览器当前登录的号已在池中，末尾接昵称 */
+    emptyHint: '池子为空，扫码或粘贴 Cookie 即可开始',
+    addToggle: '+ 添加',
+    addClose: '收起',
+    dueDays: (d) => `剩 ${d} 天`,
+    dueSoon: (d) => `仅剩 ${d} 天到期`,
+    dueExpired: '会员已到期',
+    borrowOther: '主号非会员，已借用 ',
+    manualBorrow: '已锁定手动借用源',
     inPoolTip: '浏览器当前登录：',
-    /** 不在池中，但脚本读得到它的 Cookie（运行时探测的结果，不是假设） */
     autoImportTip: '浏览器当前登录：',
-    /** 不在池中且读不到凭证 —— 文案只说「本浏览器读不到」，不断言 HttpOnly */
-    notInPoolTip:
-      '浏览器当前登录的这个号还不在池子里，且本浏览器读不到它的登录 Cookie，需要从 DevTools 复制一次',
-    notLoggedInTip: '浏览器当前未登录。点击账号卡片上的「登录到此号」即可写入 Cookie 并以此身份浏览。',
+    notInPoolTip: '当前登录号不在池中且读不到 Cookie，请点「+ 添加」粘贴或扫码。',
+    notLoggedInTip: '浏览器未登录，点下方卡片「登录到此号」即可登录。',
     labels: {
       current: '登录中',
       /** 池里记着它是当前号，但浏览器实际登录的是别人 —— 不能再显示「登录中」 */
@@ -193,40 +187,19 @@ export const TEXT = {
        * 这种状态下最危险的是界面还在显示「登录中」：用户会以为池子是准的。
        * 所以除了提示，还要把那个标记降级（见 panel.js 的 poolRow）。
        */
-      browserMismatch:
-        '池里记着这个号是当前登录，但浏览器实际登录的不是它 —— 多半是在别处换了登录。借用照常工作，但「登录中」的标记已不可信；切号或加入池子后会自动对齐。',
+      browserMismatch: '池内记录与浏览器实际登录不一致，切号或加入池子后自动对齐。',
       rechecking: '重新探测中…',
       recheckingAll: '正在批量重探…',
       recheckAllDone: '全部重探完成：',
       renamed: '已改名'
-    },
-    helpTitle: '切号与借用的区别',
-    help: [
-      '两件事分开，混起来会困惑：',
-      '',
-      '· 切号 = 把浏览器真的登录成这个号。',
-      '  之后弹幕、评论、投币都记在这个号名下。',
-      '  依赖管理器写入 Cookie 的能力；写入后会刷新页面。',
-      '',
-      '· 借用 = 只改「用谁的 Cookie 取播放地址」，',
-      '  页面仍然登录在原账号上，互动归属不变。',
-      '',
-      '自动借用：当前号没有大会员时，从池里挑一个有大会员的。',
-      '',
-      '【关于自动识别】',
-      '脚本认得出浏览器当前登录的是谁（nav 会返回昵称）。',
-      '能不能顺手把它收进池子，取决于本浏览器读不读得到登录 Cookie ——',
-      '这点在不同环境下不一样，界面会当场告诉你能不能：',
-      '· 已在池里 → 直接用它借用',
-      '· 读得到 → 「一键加入池子」',
-      '· 读不到 → 从 DevTools 复制一次'
-    ].join('\n')
+    }
   },
 
   /* --- B 账号 --- */
   account: {
     title: '添加账号',
-    placeholder: '把 DevTools 复制的内容粘到这里，格式不用整理',
+    placeholder: '粘贴 DevTools Cookie / JSON，或直接扫码',
+    hint: '只存 5 个身份字段，不外发、不改设备指纹。',
     empty: '未设置',
     actions: {
       qr: '扫码添加',
@@ -236,22 +209,20 @@ export const TEXT = {
       paste: '粘贴'
     },
     states: {
-      parseFail: '没解析出 Cookie，请确认复制的是 Cookies 列表的完整内容',
+      parseFail: '没解析出 Cookie，请确认复制的是完整的 Cookies 内容',
       noSessdata: '缺少 SESSDATA，无法登录',
       empty: '请先粘贴 Cookie',
       ready: '已解析，点「保存并验证」确认身份',
       complete: '字段完整',
       verifying: '正在验证…',
       cleared: '已清空输入',
-      clipboardDenied: '浏览器拒绝了剪贴板读取，请手动 Ctrl+V',
+      clipboardDenied: '浏览器拒绝读取剪贴板，请手动 Ctrl+V',
       clipboardEmpty: '剪贴板是空的',
       copiedLog: '日志已复制',
       copyFailed: '复制失败，请到控制台查看',
       savedNote: '已加入账号池',
-      savedNotLoggedIn: '已加入账号池 · 浏览器未登录，点击下方卡片「登录到此号」可登录',
-      savedTwice: '这个号已在池中，已更新'
-      // 这里原本有 clearConfirm（「清除已保存的 Cookie？」）。清空按钮只清输入框、
-      // 不动账号池，所以没有确认步骤，文案也就没人用。
+      savedNotLoggedIn: '已加入账号池，点卡片「登录到此号」可登录',
+      savedTwice: '该账号已在池中，已更新'
     },
 
     parsed: (format, n) => `识别为${format} · ${n} 项`,
@@ -261,24 +232,7 @@ export const TEXT = {
       essential: '仅账号字段',
       all: '连设备字段一起存'
     },
-    presetsHint: '设备字段实测对接口无影响，且切号时不该动它们',
-
-    helpTitle: '要存哪些字段',
-    help: [
-      '【会存】SESSDATA / DedeUserID / bili_jct / sid ——',
-      '借用与切号够用，就这么几个。',
-      '',
-      '【不存】buvid3 / bili_ticket 等设备字段：',
-      '逐个删掉实测对接口毫无影响（SESSDATA 单独就是 4K），',
-      '而且它们属于浏览器这台设备，切号时动了反而坏事。',
-      '',
-      'bili_jct 无法从 SESSDATA 推导，只能一起复制。',
-      '',
-      '拿不到登录 Cookie 时（如 SESSDATA 为 HttpOnly 的环境），',
-      '只能从 DevTools 面板复制。',
-      '',
-      'Cookie 只写入本机油猴存储，不外发。'
-    ].join('\n')
+    presetsHint: '设备字段对接口无影响，切号时不会改动它们'
   },
 
   /* --- 扫码登录 --- */
@@ -299,12 +253,16 @@ export const TEXT = {
 
   /* --- 开关 --- */
   switches: {
+    title: '行为开关',
     borrow: '权益借用',
+    borrowShort: '借用',
     ui: '界面伪装',
-    prefetch: '预取',
+    prefetch: '首屏预取',
     preferCdn: '官源 CDN',
-    preferCdnTip: '优先使用官源 UPOS 节点，将已知卡顿的 PCDN / MCDN 降权到备选末尾',
+    preferCdnTip: '优先使用官源 UPOS 节点，将 PCDN 降权到备选末尾',
     softLogout: '软登出保活',
+    quickSwitch: '切号免确认',
+    quickSwitchTip: '点击托盘或卡片账号直接切换，不再弹出确认框',
     debug: '调试日志',
     on: '开',
     off: '关',
@@ -315,6 +273,7 @@ export const TEXT = {
   /* --- 加密备份 --- */
   backup: {
     title: '加密备份与迁移',
+    hint: '本地 AES-GCM 口令加密，用于跨设备迁移。',
     exportBtn: '导出加密备份',
     importBtn: '导入加密备份',
     pwdPromptExport: '请设置备份加密口令（至少 4 位，用于跨设备导入解密）：',
@@ -328,10 +287,20 @@ export const TEXT = {
     emptyPool: '账号池为空，暂无可导出的账号'
   },
 
+  /* --- 使用说明 --- */
+  usage: {
+    title: '使用说明',
+    body: [
+      '· 切号：改写浏览器 Cookie，互动归属目标号。',
+      '· 借用：只借大会员取播放流，主号互动不变。',
+      '· 快捷键：Alt+Shift+B 开关面板；Esc 收起。'
+    ].join('\n')
+  },
+
   /* --- 启动期的一次性提示 --- */
   startup: {
     hookFailed: '钩子注入失败（documentElement 迟迟不可用）',
-    noMixinKey: '未能获取 wbi 密钥，画质参数将不会升级。可在面板诊断区点「重探签名密钥」重试。',
+    noMixinKey: '未能获取 wbi 密钥，画质参数将不会升级，可在设置页诊断区点「重测通道」重试。',
     poolEmpty: '账号池是空的，点左下角圆点打开面板添加账号。',
     cookieProblem: '账号 Cookie 有问题：',
     autoBorrow: '当前登录号没有大会员，已自动改用',
@@ -400,46 +369,45 @@ export const TEXT = {
 
   /* --- 迷你胶囊 Dock --- */
   dock: {
-    quickSwitch: '快捷切号',
+    quickSwitch: '快捷切号 / 借用',
     noOther: '无其他账号',
     switching: '正在切号…',
     currentBadge: '当前',
     vipBadge: '大会员',
+    borrowedBadge: '借用中',
+    quickBorrowBtn: '借',
+    quickBorrowTip: '不切登录号，仅切换借用源',
     hoverTip: '悬停快捷切号 · Alt+Shift+B 开关面板',
-    toggleBorrow: '权益借用'
+    toggleBorrow: '借用'
   },
 
   /* --- 诊断 --- */
   diag: {
-    title: '诊断',
+    title: '运行诊断',
     ok: '成功',
     fallback: '回退',
     cacheHit: '缓存',
     coalesced: '合并',
     retrying: '重新探测中…',
-    /* --- 自检：把「首次不生效」这种静默故障变成可见信号 --- */
     selfCheck: '钩子',
-    selfOk: '已借到 {n} 次播放数据 · playinfo 已隐藏',
-    selfNoIntercept: '已连接，尚无代理命中（非视频页属正常；视频页刚打开时也算正常）',
-    /** 借用开着、访问器装着，但 SSR 的 __playinfo__ 还能读到 —— 真正的异常 */
-    selfPlayinfoOff: '已借到 {n} 次播放数据，但 playinfo 仍可读 —— 首屏会走本地缓存',
-    /** 借用总开关关着，此时不隐藏是设计如此，不是故障 */
-    selfPlayinfoNotNeeded: '已借到 {n} 次播放数据（借用未启用，不屏蔽 playinfo）',
-    /** 借用关着且还没有任何代理命中 —— 同样是正常状态 */
-    selfNoBorrow: '已连接（借用未启用，不走代理，画质不会提升）',
-    selfNoPlayinfo: '__playinfo__ 访问器没装上',
-    selfDead: '未连接 —— 本页没有注入钩子',
-    /** 自检提示里的第二行：钩子转交数。预热请求不计入这个数。 */
-    selfHookForward: '\n钩子转交（不含预热请求）：{n}',
-    selfCheckTip:
-      '自检分三层：脚本有没有跑起来 → 有没有真的接管到播放地址请求 → __playinfo__ 是否被屏蔽。\n' +
-      '最难查的故障是「首次不生效、切画质后才行」—— 那时面板此前没有任何信号。',
+    selfOk: '钩子正常 · 命中 {n}',
+    selfNoIntercept: '已连接 · 待命中',
+    selfPlayinfoOff: '已命中 {n} · playinfo 可读',
+    selfPlayinfoNotNeeded: '已停用 · 命中 {n}',
+    selfNoBorrow: '已连接 · 借用关闭',
+    selfNoPlayinfo: 'playinfo 未挂上',
+    selfDead: '钩子未连接',
+    selfHookForward: '\n钩子转交（不含预热）：{n}',
+    selfCheckTip: '检查钩子注入、请求接管与 __playinfo__ 隐藏状态。',
     actions: {
       copyLog: '复制日志',
       clearCache: '清缓存',
-      reprobe: '重测通道'
+      reprobe: '重测通道',
+      debugOn: '调试 开',
+      debugOff: '调试 关'
     },
-    reprobeTip: '重新测试网络发送策略并探测可用通道'
+    reprobeTip: '重新测试网络发送策略并刷新签名密钥',
+    debugTip: '开关控制台详细调试日志'
   },
 
   /* --- 状态徽标 --- */

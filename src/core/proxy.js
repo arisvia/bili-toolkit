@@ -13,10 +13,47 @@ import { httpRequest, parseJsonSafe } from './transport.js';
 import { ensureMixinKey, getEffectiveCookie, hasCookie, getBCsrf, resolveStrategy } from './session.js';
 import { borrowAccountId, markInvalid } from './accounts.js';
 import { signUrl, hasWbiSignature } from './wbi.js';
-import { patchJsonText } from './patch.js';
+import { patchJsonText, scoreCdnUrl } from './patch.js';
 import { cacheGet, cacheSet, cacheClear, cacheGeneration, coalesce, cacheInfo } from './cache.js';
 import { log, stats, setCurrentMedia } from './log.js';
 import { recordMediaStreams } from './stream-export.js';
+
+function shortCdnHost(rawUrl) {
+  if (!rawUrl) return { host: '', score: null };
+  try {
+    const u = new URL(rawUrl);
+    const full = u.hostname.toLowerCase();
+    const score = scoreCdnUrl(rawUrl);
+    const short = full
+      .replace(/\.bilivideo\.(com|cn)$/i, '')
+      .replace(/^upos-[a-z0-9]+-(mirror[a-z0-9-]+)$/i, 'upos-$1');
+    return { host: short || full, score };
+  } catch {
+    return { host: '', score: null };
+  }
+}
+
+function bestAudioLabel(dash) {
+  if (!dash || typeof dash !== 'object') return '';
+  if (dash.flac && dash.flac.audio) {
+    const bw = Number(dash.flac.audio.bandwidth) || 0;
+    return bw ? `Hi-Res ${Math.round(bw / 1000)}k` : 'Hi-Res';
+  }
+  if (dash.dolby && Array.isArray(dash.dolby.audio) && dash.dolby.audio.length) {
+    return '杜比全景声';
+  }
+  if (Array.isArray(dash.audio) && dash.audio.length) {
+    const top = dash.audio.reduce((a, b) => (!a || (b.bandwidth || 0) > (a.bandwidth || 0) ? b : a), null);
+    if (!top) return '';
+    const id = Number(top.id) || 0;
+    if (id === 30280) return '192K';
+    if (id === 30232) return '132K';
+    if (id === 30216) return '64K';
+    const bw = Number(top.bandwidth) || 0;
+    return bw ? `${Math.round(bw / 1000)}k` : '';
+  }
+  return '';
+}
 
 /** 从 B 的响应里把「实际拿到的播放流」提取出来，用于日志与面板实时展示 */
 export function summarize(text) {
@@ -29,9 +66,11 @@ export function summarize(text) {
 
     const videoStreams = [];
     const audioStreams = [];
+    let primaryUrl = '';
     if (src.dash && Array.isArray(src.dash.video)) {
       for (const v of src.dash.video) {
         if (!v) continue;
+        if (!primaryUrl) primaryUrl = v.baseUrl || v.base_url || '';
         videoStreams.push({
           id: v.id,
           codec: v.codecid,
@@ -63,15 +102,22 @@ export function summarize(text) {
 
     let durlKbps = null;
     const durlList = Array.isArray(src.durl) ? src.durl : [];
-    if (durlList.length && durlList[0] && durlList[0].size && durlList[0].length) {
-      const durSec = durlList[0].length / 1000;
-      if (durSec > 0) durlKbps = Math.round((durlList[0].size * 8) / durSec / 1000);
+    if (durlList.length && durlList[0]) {
+      if (!primaryUrl && durlList[0].url) primaryUrl = durlList[0].url;
+      if (durlList[0].size && durlList[0].length) {
+        const durSec = durlList[0].length / 1000;
+        if (durSec > 0) durlKbps = Math.round((durlList[0].size * 8) / durSec / 1000);
+      }
     }
 
+    const cdn = shortCdnHost(primaryUrl);
     return {
       quality: src.quality !== undefined ? src.quality : null,
       videoStreams,
       audioStreams: audioStreams.length,
+      audioLabel: bestAudioLabel(src.dash),
+      cdnHost: cdn.host,
+      cdnScore: cdn.score,
       codec: src.video_codecid || src.codecid || null,
       kbps: durlKbps,
       durl: durlList.length,
@@ -312,7 +358,9 @@ export function cacheKey(ep, url, body) {
     ':' +
     store.getCodec() +
     ':' +
-    (store.isPreferCdn() ? '1' : '0') +
+    store.getAudioPref() +
+    ':' +
+    store.getCdnMode() +
     ':' +
     store.getRegion() +
     ':' +
@@ -337,6 +385,15 @@ function isAccountEntitlementFailure(code, message) {
   if (code === -101) return true;
   if (code === -10403) return !CONTENT_RESTRICTION_RE.test(String(message || ''));
   return false;
+}
+
+/** 按用户设定的借用范围（全部 / 仅番剧 / 仅视频）决定当前端点是否走代理 */
+export function matchesBorrowScope(ep, scope = store.getBorrowScope()) {
+  if (!ep || scope === 'all' || !scope) return true;
+  const isBangumi = ep.kind === 'ogv' || String(ep.id || '').startsWith('pgc-');
+  if (scope === 'ogv') return isBangumi;
+  if (scope === 'video') return ep.kind === 'video' && !isBangumi;
+  return true;
 }
 
 export async function handleProxy(ep, msg) {
@@ -412,23 +469,23 @@ export async function handleProxy(ep, msg) {
         return { passthrough: true };
       }
 
-      const summary = summarize(res.text);
+      const patched = patchJsonText(res.text, {
+        patchVip: store.isPatchUi(),
+        region: store.getRegion(),
+        codec: store.getCodec(),
+        audio: store.getAudioPref(),
+        cdnMode: store.getCdnMode()
+      });
+      const summary = summarize(patched);
       stats.proxyOk++;
       stats.lastEndpoint = ep.id;
       setCurrentMedia(ep.id, summary, false);
+      recordMediaStreams(ep.id, patched, msg.url);
       log.info(
         `代理成功 ${ep.id}${prep.upgraded ? '（已抬高画质参数' + (prep.signed ? '并重签 wbi）' : '）') : '（原始参数）'}` +
           ` 画质=${summary.quality ?? '-'} 码流=${summary.videoStreams.length} 条` +
           (prep.note ? ` [${prep.note}]` : '')
       );
-
-      const patched = patchJsonText(res.text, {
-        patchVip: store.isPatchUi(),
-        region: store.getRegion(),
-        codec: store.getCodec(),
-        preferCdn: store.isPreferCdn()
-      });
-      recordMediaStreams(ep.id, patched, msg.url);
       return {
         passthrough: false,
         status: res.status,
@@ -468,7 +525,7 @@ export async function handleProxy(ep, msg) {
 export async function handleRequest(msg) {
   const ep = resolveEndpoint(msg.url, msg.method);
   if (!ep) return { passthrough: true };
-  if (!store.isEnabled() || !hasCookie()) {
+  if (!store.isEnabled() || !hasCookie() || !matchesBorrowScope(ep)) {
     stats.passthrough++;
     return { passthrough: true };
   }

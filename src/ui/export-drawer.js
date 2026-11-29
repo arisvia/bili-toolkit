@@ -83,10 +83,10 @@ export function createStreamExportDrawer(idPrefix) {
   const audioRow = row(t.audioLabel, audioSel);
 
   const btns = el('div', 'btns');
-  const copyVideoBtn = mkBtn(t.copyVideo, () => handleCopy('video'));
-  const copyAudioBtn = mkBtn(t.copyAudio, () => handleCopy('audio'));
-  const copyFfmpegBtn = mkBtn(t.copyFfmpeg, () => handleCopy('ffmpeg'));
-  const copyAria2Btn = mkBtn(t.copyAria2, () => handleCopy('aria2'), { className: 'act pri' });
+  const copyVideoBtn = mkBtn(t.copyVideo, () => handleCopy('video'), { className: 'act xs' });
+  const copyAudioBtn = mkBtn(t.copyAudio, () => handleCopy('audio'), { className: 'act xs' });
+  const copyFfmpegBtn = mkBtn(t.copyFfmpeg, () => handleCopy('ffmpeg'), { className: 'act xs' });
+  const copyAria2Btn = mkBtn(t.copyAria2, () => handleCopy('aria2'), { className: 'act pri xs' });
   btns.append(copyVideoBtn, copyAudioBtn, copyFfmpegBtn, copyAria2Btn);
 
   const tip = el('div', 'hint', t.dashOnlyHint);
