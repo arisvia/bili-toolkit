@@ -137,10 +137,10 @@ export function createStreamExportDrawer(idPrefix) {
       say(t.unavailable, '#e6a23c');
       return;
     }
-    const freshTitle =
-      media.bvid && typeof location !== 'undefined' && String(location.pathname || '').includes(media.bvid)
-        ? getPageVideoTitle(media)
-        : media.title;
+    const pathname = typeof location !== 'undefined' ? String(location.pathname || '') : '';
+    const samePage =
+      (media.bvid && pathname.includes(media.bvid)) || (media.epId && pathname.includes('ep' + media.epId));
+    const freshTitle = samePage ? getPageVideoTitle(media) : media.title;
     const files = buildTrackFilenames({ ...media, title: freshTitle || media.title }, vTrack, aTrack, dTrack);
     let out = '';
     if (mode === 'video') {
@@ -167,7 +167,7 @@ export function createStreamExportDrawer(idPrefix) {
       return;
     }
     const ok = await copyText(out);
-    say(ok ? t.copied : t.copyFailed, ok ? 'var(--fg)' : '#e6a23c');
+    say(ok ? t.copied : t.copyFailed, ok ? '#00a396' : '#e6a23c');
   }
 
   function populateSelect(sel, tracks, kind, formatter, prevKey) {

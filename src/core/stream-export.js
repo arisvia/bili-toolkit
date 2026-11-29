@@ -12,6 +12,7 @@ const DEFAULT_REFERER = 'https://www.bilibili.com/';
 const EMPTY_MEDIA = Object.freeze({
   bvid: '',
   cid: '',
+  epId: '',
   title: '',
   pageIndex: 1,
   partTitle: '',
@@ -66,7 +67,7 @@ export function streamSummaryKey(media = currentMedia) {
   const v = (media.videoTracks || []).map((t) => `${t.id}:${t.codec}:${t.bandwidth || 0}`).join(',');
   const a = (media.audioTracks || []).map((t) => `${t.id}:${t.bandwidth || 0}`).join(',');
   const d = (media.durlTracks || []).map((t) => `${t.quality || 0}:${t.size || 0}`).join(',');
-  return `${media.bvid || ''}|${media.cid || ''}|${media.pageIndex || 1}|${media.title || ''}|${v}|${a}|${d}`;
+  return `${media.bvid || ''}|${media.epId || ''}|${media.cid || ''}|${media.pageIndex || 1}|${media.title || ''}|${v}|${a}|${d}`;
 }
 
 /** 清洗文件名：去除路径分隔符、控制字符及尾随空白/点号。 */
@@ -217,12 +218,16 @@ function detectDomPageState() {
 export function detectPlayingVideo() {
   let bvid = '';
   let cid = '';
+  let epId = '';
   let partTitle = '';
   let pageIndex = 0;
 
   if (typeof location !== 'undefined') {
-    const m = String(location.pathname || '').match(/(BV[0-9a-zA-Z]{10})/i);
+    const pathname = String(location.pathname || '');
+    const m = pathname.match(/(BV[0-9a-zA-Z]{10})/i);
     if (m && m[1]) bvid = m[1];
+    const epMatch = pathname.match(/\/ep(\d+)/i);
+    if (epMatch && epMatch[1]) epId = epMatch[1];
     try {
       if (location.href) {
         const p = new URL(location.href).searchParams.get('p');
@@ -247,15 +252,20 @@ export function detectPlayingVideo() {
     /* ignore */
   }
 
-  const { domPageIndex, domPartTitle } = detectDomPageState();
-  if (domPageIndex > 0) {
-    pageIndex = domPageIndex;
-    cid = '';
-  }
-  if (domPartTitle) partTitle = domPartTitle;
-
   const knownPages = getKnownPages(bvid);
-  if (knownPages.length > 0) {
+  const { domPageIndex, domPartTitle } = detectDomPageState();
+  // 已知为单 P 视频（如合集里的单集）时，不采用侧栏选集/合集 DOM 序号，避免误标 _PN_ 或清空 cid
+  if (knownPages.length === 1) {
+    const only = knownPages[0];
+    if (only.cid && !cid) cid = String(only.cid);
+    if (only.part && !partTitle) partTitle = only.part;
+    pageIndex = Number(only.page) || 1;
+  } else if (knownPages.length > 1) {
+    if (domPageIndex > 0 && domPageIndex <= knownPages.length) {
+      if (domPageIndex !== pageIndex) cid = '';
+      pageIndex = domPageIndex;
+    }
+    if (domPartTitle) partTitle = domPartTitle;
     let matched =
       (pageIndex > 0 &&
         (knownPages.find((p) => Number(p.page) === pageIndex) || knownPages[pageIndex - 1])) ||
@@ -273,10 +283,16 @@ export function detectPlayingVideo() {
       if (matched.page) pageIndex = Number(matched.page);
       if (matched.bvid) bvid = matched.bvid;
     }
+  } else {
+    if (domPageIndex > 0 && !epId) {
+      if (pageIndex > 0 && domPageIndex !== pageIndex) cid = '';
+      pageIndex = domPageIndex;
+    }
+    if (domPartTitle && !partTitle) partTitle = domPartTitle;
   }
 
   if (!pageIndex || pageIndex < 1) pageIndex = 1;
-  return { bvid, cid, partTitle, pageIndex };
+  return { bvid, cid, epId, partTitle, pageIndex };
 }
 
 /** 提取页面标题并附带当前分 P 名称。 */
@@ -413,20 +429,15 @@ function parseDashTracks(dash) {
     }
   }
 
-  const codecRank = { 12: 3, 13: 2, 7: 1 };
-  videoTracks.sort((a, b) => {
-    if (b.id !== a.id) return b.id - a.id;
-    const rankDiff = (codecRank[b.codec] || 0) - (codecRank[a.codec] || 0);
-    if (rankDiff !== 0) return rankDiff;
-    return b.bandwidth - a.bandwidth;
-  });
+  // 仅按画质档位降序稳定排序，保留 patchJsonText 已按用户编码偏好重排好的同档位顺序
+  videoTracks.sort((a, b) => b.id - a.id);
   audioTracks.sort((a, b) => b.priority - a.priority || b.bandwidth - a.bandwidth);
   return { videoTracks, audioTracks };
 }
 
 /** 记录代理已捕获并完成修补的播放响应（仅保存于内存）。 */
-export function recordMediaStreams(epId, jsonTextOrObj, requestUrl) {
-  if (String(epId || '').startsWith('live')) return null;
+export function recordMediaStreams(endpointId, jsonTextOrObj, requestUrl) {
+  if (String(endpointId || '').startsWith('live')) return null;
   try {
     const o = typeof jsonTextOrObj === 'string' ? JSON.parse(jsonTextOrObj) : jsonTextOrObj;
     const d = (o && (o.data || o.result)) || null;
@@ -438,18 +449,21 @@ export function recordMediaStreams(epId, jsonTextOrObj, requestUrl) {
 
     let bvid = '';
     let cid = '';
+    let epId = '';
     try {
       if (requestUrl) {
         const u = new URL(requestUrl, 'https://api.bilibili.com');
         bvid = u.searchParams.get('bvid') || '';
         cid = u.searchParams.get('cid') || '';
+        epId = u.searchParams.get('ep_id') || '';
       }
     } catch {
       /* ignore */
     }
 
     const playing = detectPlayingVideo();
-    if (!bvid && playing.bvid) bvid = playing.bvid;
+    if (!epId && playing.epId) epId = playing.epId;
+    if (!bvid && !epId && playing.bvid) bvid = playing.bvid;
     let pageIndex = playing.pageIndex || 1;
     let partTitle = playing.partTitle || '';
 
@@ -466,6 +480,7 @@ export function recordMediaStreams(epId, jsonTextOrObj, requestUrl) {
     if (
       playing.pageIndex > 1 &&
       pageIndex === 1 &&
+      bvid &&
       currentMedia.bvid === bvid &&
       currentMedia.pageIndex === playing.pageIndex &&
       (currentMedia.videoTracks.length > 0 || currentMedia.durlTracks.length > 0)
@@ -473,7 +488,7 @@ export function recordMediaStreams(epId, jsonTextOrObj, requestUrl) {
       return currentMedia;
     }
 
-    if (!cid && playing.cid) cid = playing.cid;
+    if (!cid && playing.cid && (!epId || epId === playing.epId)) cid = playing.cid;
     const { videoTracks, audioTracks } = parseDashTracks(src.dash);
     const durlTracks = [];
     if (Array.isArray(src.durl)) {
@@ -490,11 +505,21 @@ export function recordMediaStreams(epId, jsonTextOrObj, requestUrl) {
     }
     if (!videoTracks.length && !audioTracks.length && !durlTracks.length) return null;
 
-    const title = getPageVideoTitle({ bvid, cid, pageIndex, partTitle });
+    // 避免跨视频/切番剧页时把上一个视频的 bvid 或 cid 残留到新流上
+    const sameIdentity =
+      (bvid && bvid === currentMedia.bvid) ||
+      (epId && epId === currentMedia.epId) ||
+      (!bvid && !epId && cid && cid === currentMedia.cid);
+    const nextBvid = bvid || (sameIdentity ? currentMedia.bvid : '');
+    const nextCid = cid || (sameIdentity ? currentMedia.cid : '');
+    const nextEpId = epId || (sameIdentity ? currentMedia.epId : '');
+    const title = getPageVideoTitle({ bvid: nextBvid, cid: nextCid, epId: nextEpId, pageIndex, partTitle });
+
     currentMedia = {
-      bvid: bvid || currentMedia.bvid,
-      cid: cid || currentMedia.cid,
-      title: title || currentMedia.title || 'bilibili_video',
+      bvid: nextBvid,
+      cid: nextCid,
+      epId: nextEpId,
+      title: title || 'bilibili_video',
       pageIndex,
       partTitle,
       quality: Number(src.quality) || (videoTracks[0] ? videoTracks[0].id : null),
@@ -545,15 +570,24 @@ export function getAria2Command({
   referer = DEFAULT_REFERER
 }) {
   const ref = escapeShellArg(cleanCommandUrl(referer) || DEFAULT_REFERER);
-  if (videoUrl && audioUrl) {
+  const vUrl = escapeShellArg(cleanCommandUrl(videoUrl));
+  const aUrl = escapeShellArg(cleanCommandUrl(audioUrl));
+  const dUrl = escapeShellArg(cleanCommandUrl(durlUrl));
+  if (vUrl && aUrl) {
     return [
-      `aria2c -c -s16 -x16 --referer="${ref}" -o "${escapeShellArg(videoFilename)}" "${cleanCommandUrl(videoUrl)}"`,
-      `aria2c -c -s16 -x16 --referer="${ref}" -o "${escapeShellArg(audioFilename)}" "${cleanCommandUrl(audioUrl)}"`,
+      `aria2c -c -s16 -x16 --referer="${ref}" -o "${escapeShellArg(videoFilename)}" "${vUrl}"`,
+      `aria2c -c -s16 -x16 --referer="${ref}" -o "${escapeShellArg(audioFilename)}" "${aUrl}"`,
       getFfmpegCommand({ videoFilename, audioFilename, outputFilename })
     ].join('\n');
   }
-  if (durlUrl) {
-    return `aria2c -c -s16 -x16 --referer="${ref}" -o "${escapeShellArg(durlFilename)}" "${cleanCommandUrl(durlUrl)}"`;
+  if (vUrl) {
+    return `aria2c -c -s16 -x16 --referer="${ref}" -o "${escapeShellArg(videoFilename)}" "${vUrl}"`;
+  }
+  if (aUrl) {
+    return `aria2c -c -s16 -x16 --referer="${ref}" -o "${escapeShellArg(audioFilename)}" "${aUrl}"`;
+  }
+  if (dUrl) {
+    return `aria2c -c -s16 -x16 --referer="${ref}" -o "${escapeShellArg(durlFilename)}" "${dUrl}"`;
   }
   return '';
 }
