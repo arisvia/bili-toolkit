@@ -2,7 +2,7 @@
 
 # bili-toolkit
 
-**B 站多账号多权益工具箱** —— 权益借用 · 4K/杜比解锁 · 官源 CDN 镜像 · 音视频流导出 · 左下角胶囊秒切
+B 站账号管理与播放辅助工具 —— 多账号切换 · 播放流策略 · 官源 CDN 优选 · 音视频流导出 · 左下角胶囊快切
 
 [![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square&logo=node.js)](https://nodejs.org)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)

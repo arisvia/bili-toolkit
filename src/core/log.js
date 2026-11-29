@@ -285,10 +285,14 @@ export function printBanner() {
       'background:#00a396;color:#fff;padding:2px 7px;border-radius:3px 0 0 3px;font-weight:bold;font-size:11px;';
     const badge2 =
       'background:#00b4d8;color:#fff;padding:2px 7px;border-radius:0 3px 3px 0;font-weight:bold;font-size:11px;';
-    const titleStyle = 'color:#00a396;font-size:11px;font-weight:500;margin-left:4px;';
-    console.info(`%c ${NS} %c v${VERSION} %c ${NAME}`, badge1, badge2, titleStyle);
+    if (NAME && NAME !== NS) {
+      const titleStyle = 'color:#00a396;font-size:11px;font-weight:500;margin-left:4px;';
+      console.info(`%c ${NS} %c v${VERSION} %c ${NAME}`, badge1, badge2, titleStyle);
+    } else {
+      console.info(`%c ${NS} %c v${VERSION}`, badge1, badge2);
+    }
   } else {
-    console.info(`[${NS}] v${VERSION} · ${NAME}`);
+    console.info(NAME && NAME !== NS ? `[${NS}] v${VERSION} · ${NAME}` : `[${NS}] v${VERSION}`);
   }
 }
 
@@ -299,9 +303,9 @@ function push(level, args) {
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const badgeStyle = BADGE_STYLES[level] || BADGE_STYLES.info;
     const method = level === 'warn' ? console.warn : level === 'error' ? console.error : console.info;
-    method(`%c B权益 %c`, badgeStyle, '', ...args);
+    method(`%c ${NS} %c`, badgeStyle, '', ...args);
   } else {
-    const prefix = `[B权益]`;
+    const prefix = `[${NS}]`;
     if (level === 'warn') console.warn(prefix, ...args);
     else if (level === 'error') console.error(prefix, ...args);
     else console.info(prefix, ...args);
