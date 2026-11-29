@@ -138,6 +138,7 @@ function checkEndpoints() {
  */
 const COPY_FILES = [
   'src/ui/panel.js',
+  'src/ui/export-drawer.js',
   'src/ui/dock.js',
   'src/ui/dom.js',
   'src/ui/menu.js',

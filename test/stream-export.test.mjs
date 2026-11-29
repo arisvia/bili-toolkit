@@ -424,6 +424,106 @@ console.log('\n[3] 折叠区默认收起与状态抗刷新隔离');
   );
 }
 
+console.log('\n[4] 加固项：URL 转义、编码偏好保留、合集防误判、跨页隔离与无音轨 DASH');
+{
+  const sb = makeSandbox();
+  const { exp } = await loadExports(sb.ctx);
+
+  // 4.1 URL 中的 $ / ` / \ 必须转义，防止命令注入
+  const cmdWithUnsafeUrl = exp.getAria2Command({
+    videoUrl: 'https://upos.example.com/v.m4s?a=$(id)&b=`uname`\\c',
+    videoFilename: 'v.m4s'
+  });
+  check(
+    '无音轨 DASH 视频仍可生成单轨 Aria2 命令且对 URL 做 Shell 转义',
+    cmdWithUnsafeUrl.startsWith('aria2c ') &&
+      cmdWithUnsafeUrl.includes('\\$(id)') &&
+      cmdWithUnsafeUrl.includes('\\`uname\\`') &&
+      cmdWithUnsafeUrl.includes('\\\\c'),
+    cmdWithUnsafeUrl
+  );
+
+  // 4.2 保留 patchJsonText 已按用户编码偏好排好的同清晰度顺序（如 AV1 排在 HEVC 前）
+  const codecOrderMedia = exp.recordMediaStreams(
+    'video-playurl',
+    JSON.stringify({
+      code: 0,
+      data: {
+        quality: 120,
+        dash: {
+          video: [
+            { id: 120, codecid: 13, bandwidth: 9000000, baseUrl: 'https://upos.example.com/4k-av1.m4s' },
+            { id: 120, codecid: 12, bandwidth: 14000000, baseUrl: 'https://upos.example.com/4k-hevc.m4s' },
+            { id: 80, codecid: 7, bandwidth: 4000000, baseUrl: 'https://upos.example.com/1080-avc.m4s' }
+          ],
+          audio: [{ id: 30280, bandwidth: 192000, baseUrl: 'https://upos.example.com/192k.m4s' }]
+        }
+      }
+    }),
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1Ab4y1z789&cid=1002'
+  );
+  check(
+    '同清晰度下保留用户编码偏好顺序（AV1 仍在 HEVC 前）',
+    codecOrderMedia.videoTracks[0].codec === 13 && codecOrderMedia.videoTracks[1].codec === 12,
+    codecOrderMedia.videoTracks.map((t) => `${t.id}:${t.codec}`)
+  );
+
+  // 4.3 跨页从 UGC 切到番剧 OGV（ep_id 无 bvid）时，不得残留上一个视频的 bvid / cid
+  sb.ctx.location.href = 'https://www.bilibili.com/bangumi/play/ep888888';
+  sb.ctx.location.pathname = '/bangumi/play/ep888888';
+  sb.ctx.__INITIAL_STATE__ = {};
+  sb.ctx.player = {};
+  const ogvMedia = exp.recordMediaStreams(
+    'ogv-playview-get',
+    JSON.stringify({
+      code: 0,
+      result: {
+        video_info: {
+          quality: 120,
+          dash: {
+            video: [
+              { id: 120, codecid: 12, bandwidth: 12000000, baseUrl: 'https://upos.example.com/ep888.m4s' }
+            ],
+            audio: [{ id: 30280, bandwidth: 192000, baseUrl: 'https://upos.example.com/ep888-a.m4s' }]
+          }
+        }
+      }
+    }),
+    'https://api.bilibili.com/ogv/player/playview?ep_id=888888'
+  );
+  check(
+    '切到番剧页后记录 epId 且不残留旧视频 bvid/cid',
+    ogvMedia.epId === '888888' && ogvMedia.bvid === '' && ogvMedia.cid === '',
+    { bvid: ogvMedia.bvid, cid: ogvMedia.cid, epId: ogvMedia.epId }
+  );
+
+  // 4.4 合集里的单 P 视频：侧栏 .video-pod 显示 (5/20) 时不误判为 P5 且不清空 cid
+  const sbCol = makeSandbox();
+  sbCol.ctx.location.href = 'https://www.bilibili.com/video/BV1Single0001';
+  sbCol.ctx.location.pathname = '/video/BV1Single0001';
+  sbCol.ctx.__INITIAL_STATE__ = {
+    bvid: 'BV1Single0001',
+    videoData: {
+      bvid: 'BV1Single0001',
+      pages: [{ page: 1, cid: 9001, part: '单集正片' }]
+    }
+  };
+  sbCol.ctx.player = {
+    getVideoData: () => ({ bvid: 'BV1Single0001', cid: 9001, p: 1, part: '单集正片' })
+  };
+  sbCol.ctx.document.querySelectorAll = (sel) => {
+    if (sel.includes('.video-pod')) return [{ textContent: '合集列表 (5/20)' }];
+    return [];
+  };
+  const { exp: expCol } = await loadExports(sbCol.ctx);
+  const detected = expCol.detectPlayingVideo();
+  check(
+    '合集内单 P 视频不被侧栏 (5/20) 误标为 P5 且保留 cid',
+    detected.pageIndex === 1 && detected.cid === '9001',
+    detected
+  );
+}
+
 console.log('');
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);
