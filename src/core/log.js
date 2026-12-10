@@ -145,6 +145,23 @@ export function setCurrentMedia(epId, summary, cache) {
   };
 }
 
+/**
+ * 取第一个**数值上非零**的候选。
+ *
+ * 为什么不能直接 `a || b || c`：播放器字段可能是字符串 `"0"`，
+ * 而 `"0"` 在 JS 里是真值 —— 会短路掉后面所有回退，整个读取退化成 0。
+ * 实测 `{realQ:'0', nowQ:116}` 用 `||` 得到 0（应 116），
+ * `{videoWidth:'0', width:1920}` 得到 0×0（应 1920×1080），
+ * 正是这些字段名修正想解决的那个症状。
+ */
+function firstPositive(...cands) {
+  for (const c of cands) {
+    const n = Number(c);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return 0;
+}
+
 /** 读取页面播放器此刻真实播放状态（只读，不产生副作用） */
 export function readPlayerSnapshot() {
   const out = { quality: 0, width: 0, height: 0, codec: null, kbps: 0, cdnHost: '', cdnScore: null };
@@ -162,8 +179,8 @@ export function readPlayerSnapshot() {
         // 实测 `getQuality()` 返回对象而非数字，真实档位在 **realQ**；nowQ 恒为 0。
         // realQ 必须排在 nowQ 前面：靠「0 是 falsy」才落到 realQ 太脆，
         // 一旦 nowQ 变成非 0 的中间态（如切换途中的目标档）就会读到错的值。
-        const qVal = typeof q === 'number' ? q : q && (q.realQ || q.nowQ || q.quality || 0);
-        if (Number(qVal) > 0) out.quality = Number(qVal);
+        const qVal = typeof q === 'number' ? q : q && firstPositive(q.realQ, q.nowQ, q.quality);
+        if (qVal > 0) out.quality = qVal;
       }
       if (typeof p.getMediaInfo === 'function') {
         const mi = p.getMediaInfo();
@@ -183,8 +200,8 @@ export function readPlayerSnapshot() {
             out.cdnHost = h.host;
             out.cdnScore = h.score;
           }
-          const mw = Number(mi.videoWidth || mi.width || vi.width || 0);
-          const mh = Number(mi.videoHeight || mi.height || vi.height || 0);
+          const mw = firstPositive(mi.videoWidth, mi.width, vi.width);
+          const mh = firstPositive(mi.videoHeight, mi.height, vi.height);
           if (mw > 0 && mh > 0) {
             out.width = mw;
             out.height = mh;

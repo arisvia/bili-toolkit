@@ -1089,7 +1089,57 @@ console.log('\n[17] readPlayerSnapshot 读真实播放器字段（realQ 优先�
     snap6
   );
 
-  // 场景 G：播放器对象缺失时不抛错
+  // 场景 H：字段是**字符串 "0"** 时不能短路回退链。
+  // `"0"` 在 JS 里是真值，`a || b || c` 会直接停在它上面 —— 实测复现：
+  //   {realQ:'0', nowQ:116} → quality 0（应 116）
+  //   {videoWidth:'0', width:1920} → 0×0（应 1920×1080）
+  // 正是这些字段名修正想解决的那个症状，必须按「数值上非零」而不是「真值」取。
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: '0', nowQ: 116, quality: 80 }),
+      getMediaInfo: () => ({ videoWidth: 1920, videoHeight: 1080 })
+    }
+  };
+  ctx.document.querySelector = () => null;
+  const snapH1 = logMod.readPlayerSnapshot();
+  check('realQ 为字符串 "0" 时继续回退到 nowQ', snapH1.quality === 116, snapH1.quality);
+
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: 112 }),
+      getMediaInfo: () => ({ videoWidth: '0', width: 1920, videoHeight: '0', height: 1080 })
+    }
+  };
+  const snapH2 = logMod.readPlayerSnapshot();
+  check('videoWidth 为字符串 "0" 时继续回退到 width', snapH2.width === 1920 && snapH2.height === 1080, {
+    w: snapH2.width,
+    h: snapH2.height
+  });
+
+  // 场景 I：字符串形式的真实值仍要正常读取（不能因为转数字而丢失）
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: '112', nowQ: 0 }),
+      getMediaInfo: () => ({ videoWidth: '1920', videoHeight: '1080' })
+    }
+  };
+  const snapI = logMod.readPlayerSnapshot();
+  check(
+    '字符串形式的真实值正常读取',
+    snapI.quality === 112 && snapI.width === 1920 && snapI.height === 1080,
+    snapI
+  );
+
+  // 场景 J：全为 0 时保持 0（未知），不能编造
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: 0, nowQ: 0, quality: 0 }),
+      getMediaInfo: () => ({ videoWidth: 0, videoHeight: 0 })
+    }
+  };
+  const snapJ = logMod.readPlayerSnapshot();
+  check('全为 0 时保持 0（不编造）', snapJ.quality === 0 && snapJ.width === 0 && snapJ.height === 0, snapJ);
+
   ctx.unsafeWindow = {};
   ctx.document.querySelector = () => null;
   let threw = false;
