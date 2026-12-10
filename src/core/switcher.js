@@ -19,6 +19,7 @@ import {
   probeIdentity,
   probeAccount,
   invalidateMixinKey,
+  ensureMixinKey,
   syncLegacyMirror,
   identifyBrowserAccount,
   readBrowserCookie,
@@ -274,7 +275,19 @@ export function autoReprobe() {
     const borrowAfter = borrowAccountId();
     if (healed > 0 || failed > 0 || borrowAfter !== borrowBefore) {
       syncLegacyMirror();
-      afterSwitch();
+      /*
+       * 这里只清播放缓存 + 推配置，**不**调 invalidateMixinKey()。
+       *
+       * boot() 的顺序是 warmMixin() → healAccounts()：wbi 密钥刚预热好，
+       * 钩子的预热请求也已经填进缓存。若这里走完整的 afterSwitch()，
+       * 探测结束（0.3~5s 后）会把两者一起清掉，首个 playurl 又要重新抢密钥 ——
+       * 抢不到就退回未抬高参数的原始请求，正是 warmMixin 想避免的「首次画质不升级」。
+       * wbi 密钥只跟签名有关，与借用源是谁无关，没必要在这里失效。
+       */
+      resetCache();
+      pushConfig(liveConfig());
+      // 密钥被清掉的话立刻补回来，不等下一个请求
+      ensureMixinKey().catch(() => {});
     }
     log.info(TEXT.startup.autoProbeDone.replace('{n}', String(healed)).replace('{m}', String(failed)));
     return { probed: targets.length, healed, failed };
@@ -520,6 +533,23 @@ export async function overviewAsync() {
    * 只在真的不一致时才写存储：面板每次渲染都会调本函数，无条件写会变成高频 GM 写入。
    */
   if (who.mid && row && o.activeId !== row.id) {
+    /*
+     * 写之前必须确认这个 mid **此刻**仍然成立，否则两个标签页会来回覆盖。
+     *
+     * browserWhoCache 有 30 秒 TTL 且是每个标签页各自的。用户在标签页 B 切号
+     * （switchLoginTo → setActiveId(Y)）之后，标签页 A 还握着 who.mid = X，
+     * 此时 A 的面板一渲染就会把 activeId 写回 X，把 B 的切换撤销；B 收到远端变更
+     * 又写回 Y…… 每次远端写还会让对方 resetCache()，播放缓存被反复清空约 30 秒。
+     *
+     * 判据：浏览器 Cookie 里的 DedeUserID 与 who.mid 一致才写。不一致说明
+     * who 是缓存里的旧值，Cookie 才是此刻的真相 —— 直接作废缓存，不写。
+     */
+    const cookieMidNow =
+      typeof document !== 'undefined' ? parseCookie(document.cookie || '').DedeUserID || '' : '';
+    if (cookieMidNow && cookieMidNow !== who.mid) {
+      invalidateBrowserWho();
+      return overviewAsyncAfterSync(who, readBrowserCookie());
+    }
     /*
      * 回写 activeId 会改变 resolveBorrow() 的结果（自动借用源跟着激活号走），
      * 而缓存里可能还留着**旧借用源**取回来的播放地址 —— 不清缓存就会把旧账号的流

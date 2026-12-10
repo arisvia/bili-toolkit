@@ -1294,6 +1294,73 @@ console.log('\n[29] activeId 与浏览器真实登录态自动对齐（双向同
   await swApi.overviewAsync();
   check('已一致时不重复写存储', writes === 0, writes);
 }
+{
+  // 两个标签页来回覆盖（评审 6c）：browserWhoCache 是每页各自、TTL 30 秒。
+  // 本页握着旧的 who.mid = 111，但 Cookie 此刻已经是 222（别的标签页切了号）——
+  // 此时绝不能把 activeId 写回 111，否则会把对方的切换撤销，双方互相覆盖并反复清缓存。
+  const ctx = makeContext(
+    seedPool(
+      [
+        acc('idA', A_COOKIE, { mid: '111', uname: 'A' }),
+        acc('idB', B_COOKIE, { mid: '222', uname: 'B', vipStatus: 1 })
+      ],
+      { activeId: 'idB' } // 另一个标签页已经切到 B
+    )
+  );
+  // nav 仍回旧号 111（缓存未过期），但 Cookie 已经是 222 —— Cookie 才是此刻的真相
+  const navStale = JSON.stringify({ code: 0, data: { mid: 111, uname: 'A', vipStatus: 1 } });
+  ctx.document.cookie = 'DedeUserID=222; buvid3=x';
+  ctx.GM_xmlhttpRequest = (o) =>
+    setTimeout(
+      () => o.onload({ status: 200, statusText: 'OK', responseText: navStale, responseHeaders: '' }),
+      0
+    );
+  const accApi = await load('src/core/accounts.js', ctx);
+  accApi.pool();
+  const swApi = await load('src/core/switcher.js', ctx);
+  swApi.invalidateBrowserWho();
+
+  await swApi.overviewAsync();
+  check(
+    '缓存里的 who 与 Cookie 不符时不回写（防两个标签页互相覆盖）',
+    accApi.pool().activeId === 'idB',
+    accApi.pool().activeId
+  );
+}
+{
+  // 回写 activeId 若改变了借用源，必须清播放缓存（评审 6b）。
+  // 否则缓存里旧借用源取回来的播放地址会继续供出去最多一个 TTL。
+  const ctx = makeContext(
+    seedPool(
+      [
+        acc('idA', A_COOKIE, { mid: '111', uname: 'A', vipStatus: 0 }),
+        acc('idB', B_COOKIE, { mid: '222', uname: 'B', vipStatus: 1 }),
+        acc('idC', 'SESSDATA=c-sess; bili_jct=c-csrf; DedeUserID=333', {
+          mid: '333',
+          uname: 'C',
+          vipStatus: 1
+        })
+      ],
+      { activeId: 'idA' } // A 非会员 → 自动借用 B
+    )
+  );
+  const navC = JSON.stringify({ code: 0, data: { mid: 333, uname: 'C', vipStatus: 1 } });
+  ctx.document.cookie = 'DedeUserID=333; buvid3=x'; // 浏览器实际登录 C（大会员）
+  ctx.GM_xmlhttpRequest = (o) =>
+    setTimeout(() => o.onload({ status: 200, statusText: 'OK', responseText: navC, responseHeaders: '' }), 0);
+  const accApi = await load('src/core/accounts.js', ctx);
+  accApi.pool();
+  const swApi = await load('src/core/switcher.js', ctx);
+  swApi.invalidateBrowserWho();
+
+  const borrowBefore = accApi.resolveBorrow().account.id;
+  await swApi.overviewAsync();
+  const borrowAfter = accApi.resolveBorrow().account.id;
+  check('回写后借用源跟着激活号改变', borrowBefore === 'idB' && borrowAfter === 'idC', {
+    borrowBefore,
+    borrowAfter
+  });
+}
 
 console.log('\n[30] 悬浮窗在各种登录状态下都必须看得见（曾整片消失）');
 {

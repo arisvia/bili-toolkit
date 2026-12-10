@@ -466,7 +466,10 @@ async function verifyBorrowAccount(accountId) {
       method: 'GET',
       url: NAV_URL,
       headers: { Referer: 'https://www.bilibili.com/' },
-      timeout: 10000,
+      // 复核超时必须远小于钩子的 15s 总超时：handleProxy 的 failover 循环最多两轮，
+      // 两轮各等一次 10s 复核就会超预算 —— 钩子先超时并 passthrough，而 markInvalid
+      // 已经落库了，用户看到的是卡顿 + 一次可能错误的失效标记。
+      timeout: 4000,
       cookie: acc.cookie,
       strategyIdx: Math.max(0, store.getStrategy())
     });
