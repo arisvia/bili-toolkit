@@ -344,8 +344,10 @@ async function sendWithB(method, url, headers, body) {
  *      播放器侧静默坏掉。同一 path 的 GET 与 POST 在 body 为空时也会撞。
  *      去掉 ep.id 的原始理由（预热打 playview、播放器打 playurl、前缀不同撞不上）
  *      **已经不成立**：f73acee 起预热打的就是播放器同一个端点 `/pgc/player/web/v2/playurl`。
- *   2. **drm_tech_type 不参与响应内容。** 实测 drm=none/1/2 三种取值下 q / max / 流数量完全一致，
- *      只有音频数组顺序不同 —— 而顺序我们本来就会按偏好重排。留着它只会让同一集多打几次。
+ *   2. **drm_tech_type 必须进键。** 曾因「实测 q / max / 流数量完全一致」把它去掉，
+ *      但流数量一致不等于响应可互换 —— DRM 变体的 dash.video[].baseUrl 可能是另一套地址，
+ *      预热不带、播放器带 drm_tech_type=2 时命中同一份缓存就会喂错响应体。
+ *      代价只是同一集在两种 DRM 取值下各取一次流。
  *   3. **判据按端点类型分开。** 播放器的番剧请求**只带 ep_id、不带 cid**
  *      （实测：`.../pgc/player/web/v2/playurl?…&ep_id=1231560&drm_tech_type=2`），
  *      所以番剧有 ep_id 即可成键。
@@ -380,6 +382,17 @@ export function cacheKey(ep, url, body) {
       if (!cid) return null;
       parts.push('cid=' + cid);
     }
+    /*
+     * drm_tech_type **必须**进键（评审 1e 指出早先去掉它的依据不够）。
+     *
+     * 实测它不影响 q / max / 流数量与音频顺序，但「流数量一致」不等于
+     * 「响应可以互换」：DRM 变体的 dash.video[].baseUrl 可能是另一套地址。
+     * 预热不带 drm_tech_type、播放器带 drm_tech_type=2 时命中同一份缓存，
+     * 播放器就会拿到非 DRM 的响应体 —— 表现为播放失败或静默降级。
+     * 代价只是同一集在两种 DRM 取值下各取一次流。
+     */
+    const drm = sp.get('drm_tech_type');
+    if (drm) parts.push('drm=' + drm);
     if (!parts.length) return null;
     identity = parts.join('&');
   } catch {

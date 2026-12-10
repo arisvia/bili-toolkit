@@ -7,6 +7,8 @@
  *      早先这里预热的是 `/ogv/player/playview` —— 端点 id 不同，缓存键必然不同，
  *      预热结果**永远撞不上**，等于白跑。
  *   2. 切集可能发生在任意时刻（连播一整晚很常见），所以轮询不能 30 秒后就停。
+ *   3. 预热必须带 `drm_tech_type=2` —— 播放器真实请求带它（见结论 1 的实测 URL），
+ *      而它已进缓存键。不带的话预热键与播放器键不同，预热又等于白跑。
  */
 
 export function createPrefetcher(getState, post) {
@@ -70,7 +72,7 @@ export function createPrefetcher(getState, post) {
           'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=' +
             encodeURIComponent(epId) +
             (cid ? '&cid=' + encodeURIComponent(cid) : '') +
-            '&qn=0&fnver=0&fnval=4048&fourk=1'
+            '&qn=0&fnver=0&fnval=4048&fourk=1&drm_tech_type=2'
         );
       }
     } catch (e) {

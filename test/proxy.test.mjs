@@ -1605,7 +1605,7 @@ console.log('\n[14] -10403 必须经 nav 复核才允许标失效（防止正常
   );
 }
 
-console.log('\n[15] cacheKey：端点隔离、番剧按 ep_id、UGC 缺 cid 拒绝、drm 不参与');
+console.log('\n[15] cacheKey：端点隔离、番剧按 ep_id、UGC 缺 cid 拒绝、drm 隔离');
 {
   calls.length = 0;
   replies.clear();
@@ -1625,9 +1625,10 @@ console.log('\n[15] cacheKey：端点隔离、番剧按 ep_id、UGC 缺 cid 拒�
    * 会全部映射到同一个 `ep=<id>`，coalesce 把一个端点的响应体喂给另一个端点，
    * 而它们的响应形状并不相同（data.playurl vs result.video_info）。
    */
+  // 预热 URL 必须与 src/injected/prefetch.js 里实际发出的保持一致（含 drm_tech_type=2）
   const kPrefetch = api.cacheKey(
     pgc,
-    'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=1391852&cid=31681349833&qn=0&fnver=0&fnval=4048&fourk=1',
+    'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=1391852&cid=31681349833&qn=0&fnver=0&fnval=4048&fourk=1&drm_tech_type=2',
     ''
   );
   // 播放器真实请求形状：**只有 ep_id，没有 cid**（实测）。番剧必须照样成键，
@@ -1681,6 +1682,11 @@ console.log('\n[15] cacheKey：端点隔离、番剧按 ep_id、UGC 缺 cid 拒�
   const kEp2 = api.cacheKey(pgc, 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=222&cid=222', '');
   check('番剧不同集不共享缓存键', kEp1 !== kEp2, { kEp1, kEp2 });
 
+  /*
+   * drm_tech_type 必须进键（评审 1e）：实测 q / max / 流数量一致，但流数量一致
+   * 不等于响应可互换 —— DRM 变体的 dash.video[].baseUrl 可能是另一套地址。
+   * 预热不带 drm、播放器带 drm_tech_type=2 时命中同一份缓存就会喂错响应体。
+   */
   const kDrm1 = api.cacheKey(
     pgc,
     'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=1&cid=2&drm_tech_type=1',
@@ -1691,7 +1697,13 @@ console.log('\n[15] cacheKey：端点隔离、番剧按 ep_id、UGC 缺 cid 拒�
     'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=1&cid=2&drm_tech_type=2',
     ''
   );
-  check('drm_tech_type 不参与缓存键', kDrm1 === kDrm2, { kDrm1, kDrm2 });
+  const kDrmNone = api.cacheKey(pgc, 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=1&cid=2', '');
+  check('不同 drm_tech_type 不共享缓存键', kDrm1 !== kDrm2 && !!kDrm1 && !!kDrm2, { kDrm1, kDrm2 });
+  check('带 drm 与不带 drm 不共享缓存键', kDrmNone !== kDrm1 && kDrmNone !== kDrm2, {
+    kDrmNone,
+    kDrm1,
+    kDrm2
+  });
 
   const kLive = api.cacheKey(
     { id: 'live-playinfo', kind: 'live' },
