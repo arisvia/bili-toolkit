@@ -547,8 +547,18 @@ export async function overviewAsync() {
     const cookieMidNow =
       typeof document !== 'undefined' ? parseCookie(document.cookie || '').DedeUserID || '' : '';
     if (cookieMidNow && cookieMidNow !== who.mid) {
+      /*
+       * 作废缓存后**必须用 Cookie 的身份**重新组装视图，不能把刚判定为过期的 who
+       * 再传回去 —— overviewAsyncAfterSync 会用它覆盖 overview() 刚算对的 browserMid。
+       * 实测：rows 里 isActive 已经是 Cookie 那个号，browserMid/inPoolId 却还是旧号，
+       * 同一个返回值自相矛盾，面板会把**错误的账号**标成「登录中」。
+       * 昵称/头像/会员状态留空（下一轮 nav 会补），宁可少显示也不能显示错的。
+       */
       invalidateBrowserWho();
-      return overviewAsyncAfterSync(who, readBrowserCookie());
+      return overviewAsyncAfterSync(
+        { mid: cookieMidNow, uname: '', face: '', vipStatus: 0 },
+        readBrowserCookie()
+      );
     }
     /*
      * 回写 activeId 会改变 resolveBorrow() 的结果（自动借用源跟着激活号走），

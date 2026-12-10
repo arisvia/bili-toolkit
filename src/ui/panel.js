@@ -1486,7 +1486,16 @@ export function openPanel() {
 
 /** 外部（如代理完成或跨标签页同步）要求刷新徽标与面板时调用 */
 export function refreshPanel() {
-  if (!root) return;
+  /*
+   * root 被页面摘掉（SPA 重渲染 / body 级 hydration）时要**重新挂载**。
+   *
+   * 早先只判 `if (!root) return`：root 存在但已不在文档里时，dock.renderDot() 会
+   * 静默 no-op（dock.js 对 null root 与缺失 .dot 都直接 return），2 秒轮询也一样 ——
+   * 于是悬浮窗在本次会话剩余时间里**完全消失**，而代理、钩子、定时器照常运行。
+   * 这与 document-start 那个崩溃是同一症状的另一条路径。
+   * mountPanel 已有 globalListenersBound 守卫，重挂不会叠加监听与定时器。
+   */
+  if ((!root || !root.isConnected) && !mountPanel()) return;
   dock.renderDot();
   if (syncHeaderPower) syncHeaderPower();
   if (open) {

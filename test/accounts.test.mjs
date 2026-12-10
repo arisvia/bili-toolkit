@@ -1320,11 +1320,27 @@ console.log('\n[29] activeId 与浏览器真实登录态自动对齐（双向同
   const swApi = await load('src/core/switcher.js', ctx);
   swApi.invalidateBrowserWho();
 
-  await swApi.overviewAsync();
+  const o = await swApi.overviewAsync();
   check(
     '缓存里的 who 与 Cookie 不符时不回写（防两个标签页互相覆盖）',
     accApi.pool().activeId === 'idB',
     accApi.pool().activeId
+  );
+  /*
+   * 返回值必须**内部一致**：判定 who 过期之后，不能再拿它去覆盖 overview() 算对的
+   * browserMid。实测早先 browserMid/inPoolId 仍是旧号 111，而 rows 里 isActive
+   * 已经是 222 —— 同一个返回值自相矛盾，面板会把**错误的账号**标成「登录中」，
+   * 正是这批改动要消灭的症状。
+   */
+  const activeRow = o.rows.find((r) => r.isActive);
+  check('过期 who 不覆盖 browserMid（不把旧号标成「登录中」）', o.browserMid === '222', {
+    browserMid: o.browserMid,
+    cookie: '222'
+  });
+  check(
+    'inPoolId 与 isActive 指向同一个号（返回值内部一致）',
+    !!activeRow && o.inPoolId === activeRow.id && o.inPoolId === 'idB',
+    { inPoolId: o.inPoolId, isActive: activeRow && activeRow.id }
   );
 }
 {
