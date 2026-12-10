@@ -5,7 +5,7 @@
  * 否则会被 esbuild 打包进正文代码作为无用死字符串残留。
  */
 
-export const VERSION = '1.5.0';
+export const VERSION = '1.5.1';
 
 export const NAME = 'bili-toolkit';
 export const NS = 'bili-toolkit';
