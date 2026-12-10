@@ -359,7 +359,9 @@ export function cacheKey(ep, url, body) {
     const avid = sp.get('avid') || sp.get('aid');
     const cid = sp.get('cid');
     const epId = sp.get('ep_id');
-    const seasonId = sp.get('season_id');
+    // season_id **刻意不用**（origin/main 曾用 `ss=` 成键）：它标识整季而非单集，
+    // 同一季下的不同集只带 season_id 时会得到同一个键 → 跨集串流。
+    // 现在这类请求返回 null（不读不写不去重），宁可多发一次请求也绝不串流。
     const roomId = sp.get('room_id');
     if (roomId) {
       parts.push('room=' + roomId);

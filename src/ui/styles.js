@@ -94,6 +94,12 @@ export function buildStyles(ID) {
 }
 #${ID} .dock-borrow-btn:hover { background: var(--pri); color: var(--pri-fg); border-color: transparent; }
 #${ID} .dot-avatar { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
+#${ID} .dot-initial {
+  width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 600; line-height: 1;
+  background: var(--hov2); color: var(--fg);
+}
 #${ID} .dot.has-avatar .face {
   position: absolute; right: 1px; bottom: 1px; width: 9px; height: 9px; border: 1.5px solid var(--bg);
 }

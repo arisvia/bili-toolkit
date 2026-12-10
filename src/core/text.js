@@ -165,8 +165,6 @@ export const TEXT = {
     borrowEmpty: '账号池为空',
     borrowLockedNoVip: '已锁定的借用源不是大会员，借用不会有效果',
     borrowLockedInvalid: '已锁定的借用源凭据已失效，请重探或恢复自动',
-    activeSynced: '已按浏览器实际登录同步当前身份：',
-    activeSyncedInPool: '（在池中）',
     states: {
       switching: '正在改写浏览器 Cookie…',
       switched: '已切换，页面即将刷新',
@@ -313,7 +311,9 @@ export const TEXT = {
     autoReload: '首屏账号数据晚到，已自动刷新一次以接管播放。',
     autoProbeBegin: '正在后台核验账号身份（{n} 个）…',
     autoProbeDone: '后台核验完成：恢复 {n} 个，失败 {m} 个',
-    autoProbeError: '后台核验异常：'
+    autoProbeError: '后台核验异常：',
+    activeSynced: '已按浏览器实际登录同步当前身份：',
+    activeSyncedInPool: '（在池中）'
   },
 
   /* --- 菜单命令与通知 --- */

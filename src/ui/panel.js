@@ -72,6 +72,12 @@ function state() {
   const o = overview();
   const borrowAcc = o.rows.find((r) => r.isBorrow);
   if (borrowAcc && borrowAcc.invalid) return { ok: false, dot: '#f56c6c', note: TEXT.badge.invalid };
+  /*
+   * 锁定的借用源没有权益时，借用**静默无效** —— 画质不会变，而用户看不到任何线索。
+   * 面板账号页有警告横幅，但默认打开的是播放页，dock 是唯一始终可见的表面，
+   * 所以这里必须同样给出信号（resolveBorrow 已经用 reason 把原因带回来了）。
+   */
+  if (o.borrowMode === 'manual' && o.borrowReason) return { ok: false, dot: '#e6a23c', note: o.borrowReason };
   if (stats.proxyFail > 0 && stats.proxyOk === 0)
     return { ok: false, dot: '#f56c6c', note: TEXT.badge.failing };
   return { ok: true, dot: '', note: '' };

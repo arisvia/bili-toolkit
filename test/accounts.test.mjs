@@ -1295,6 +1295,179 @@ console.log('\n[29] activeId 与浏览器真实登录态自动对齐（双向同
   check('已一致时不重复写存储', writes === 0, writes);
 }
 
+console.log('\n[30] 悬浮窗在各种登录状态下都必须看得见（曾整片消失）');
+{
+  /*
+   * 真实缺陷（已修）：renderDot 旧写法是 `if (cur && cur.face)`，
+   * 只在「浏览器登录的号在池里命中 **且** 它有头像」时才显示内容，
+   * 其余一律走 else 删掉头像与会员徽标 → dock 退化成 34×34 半透明圆里一个 15×15 小点，
+   * 浅色主题下 --bg 是 rgba(255,255,255,.56)，压在白底上几乎看不见。
+   *
+   * 而 cur 为 undefined 恰恰发生在「登录号不在池里 / 已登出」时 ——
+   * 用户最需要信号的状态，却渲染成最不可见的样子。用户报的就是「悬浮窗消失了」。
+   *
+   * 这里用仓库自己的 vm harness 真跑 renderDot，断言 DOM 产出。
+   */
+  function makeEl(tag, cls, text) {
+    const e = {
+      tagName: String(tag).toUpperCase(),
+      className: cls || '',
+      textContent: text === undefined ? '' : text,
+      style: {},
+      dataset: {},
+      children: [],
+      parentElement: null,
+      title: '',
+      src: '',
+      referrerPolicy: '',
+      classList: {
+        _s: new Set(),
+        add(c) {
+          this._s.add(c);
+        },
+        remove(c) {
+          this._s.delete(c);
+        },
+        toggle(c, f) {
+          if (f) this._s.add(c);
+          else this._s.delete(c);
+        },
+        contains(c) {
+          return this._s.has(c);
+        }
+      },
+      appendChild(c) {
+        c.parentElement = this;
+        this.children.push(c);
+        return c;
+      },
+      insertBefore(c) {
+        c.parentElement = this;
+        this.children.unshift(c);
+        return c;
+      },
+      remove() {
+        if (this.parentElement)
+          this.parentElement.children = this.parentElement.children.filter((x) => x !== this);
+      },
+      addEventListener() {},
+      querySelector(sel) {
+        const cls = sel.replace('.', '');
+        const find = (n) => {
+          if (String(n.className).split(' ').includes(cls)) return n;
+          for (const c of n.children || []) {
+            const r = find(c);
+            if (r) return r;
+          }
+          return null;
+        };
+        return find(this);
+      },
+      querySelectorAll() {
+        return [];
+      }
+    };
+    return e;
+  }
+
+  /** 搭一个只含 .dock-wrap > .dot > .face 的最小 root，并让 root.querySelector 能按类找 */
+  function makeRoot() {
+    const dot = makeEl('div', 'dot glass');
+    dot.appendChild(makeEl('div', 'face'));
+    const wrap = makeEl('div', 'dock-wrap');
+    wrap.appendChild(makeEl('div', 'dock-tray glass'));
+    wrap.appendChild(dot);
+    const root = makeEl('div', '');
+    root.appendChild(wrap);
+    root.querySelector = (sel) => {
+      const all = [];
+      const walk = (n) => {
+        all.push(n);
+        (n.children || []).forEach(walk);
+      };
+      walk(root);
+      const cls = sel.replace('.', '');
+      return all.find((n) => String(n.className).split(' ').includes(cls)) || null;
+    };
+    return { root, dot };
+  }
+
+  // 用真实存储 seed 驱动真实的 overview()，覆盖四种登录状态
+  const VIP_COOKIE = 'SESSDATA=v-sess; DedeUserID=4243790; bili_jct=v-csrf';
+  const PLAIN_COOKIE = 'SESSDATA=p-sess; DedeUserID=3494360517708524; bili_jct=p-csrf';
+
+  async function renderSeeded({ accounts, browserMid, activeId = '', borrowId = '' }) {
+    const ctx = makeContext({ 'b.accounts': { v: 1, accounts, activeId, borrowId } });
+    ctx.document.cookie = 'buvid3=page-dev3' + (browserMid ? '; DedeUserID=' + browserMid : '');
+    // dock.js 里的 el() 走 document.createElement；makeContext 的 document 只有 cookie
+    ctx.document.createElement = (tag) => makeEl(tag);
+    const res = await esbuild.build({
+      entryPoints: [path.join(ROOT, 'src/ui/dock.js')],
+      bundle: true,
+      format: 'cjs',
+      platform: 'neutral',
+      target: 'es2022',
+      write: false,
+      logLevel: 'silent'
+    });
+    let code = res.outputFiles[0].text;
+    code = code.replace(/function renderDockTray\(\)[\s\S]*?\n  \}\n/, 'function renderDockTray(){}\n');
+    vm.createContext(ctx);
+    vm.runInContext(
+      `globalThis.__api = (function(){ const module={exports:{}}; const exports=module.exports;\n${code}\n;return module.exports; })();`,
+      ctx,
+      { filename: 'dock.cjs' }
+    );
+    const { root, dot } = makeRoot();
+    ctx.__api
+      .createDockRenderer({
+        getRoot: () => root,
+        getState: () => ({ ok: true, dot: '', note: '' }),
+        onToggleBorrow() {},
+        onBorrowChanged() {}
+      })
+      .renderDot();
+    const av = dot.querySelector('dot-avatar');
+    const ini = dot.querySelector('dot-initial');
+    const vip = dot.querySelector('dot-vip-badge');
+    return {
+      hasAvatar: dot.classList.contains('has-avatar'),
+      img: av ? { referrerPolicy: av.referrerPolicy, src: av.src } : null,
+      initial: ini ? ini.textContent : null,
+      vip: !!vip
+    };
+  }
+
+  const withFace = acc('vip-1', VIP_COOKIE, {
+    mid: '4243790',
+    uname: '绫桜ミク',
+    face: 'https://i2.hdslb.com/bfs/face/x.jpg',
+    vipStatus: 1
+  });
+  const noFace = acc('vip-2', VIP_COOKIE, { mid: '4243790', uname: '绫桜ミク', vipStatus: 1 });
+  const noName = acc('plain-1', PLAIN_COOKIE, { mid: '3494360517708524', uname: '', vipStatus: 0 });
+
+  const s1 = await renderSeeded({ accounts: [withFace], browserMid: '4243790' });
+  check('登录号在池中且有头像 → 显示头像与会员徽标', s1.hasAvatar && !!s1.img && s1.vip, s1);
+  check(
+    'dock 头像带 no-referrer（与面板账号卡片一致）',
+    s1.img && s1.img.referrerPolicy === 'no-referrer',
+    s1.img
+  );
+
+  const s2 = await renderSeeded({ accounts: [noFace], browserMid: '4243790' });
+  check('nav 没返回 face 时退回首字母，绝不留空圆', s2.hasAvatar && !s2.img && s2.initial === '绫', s2);
+
+  const s3 = await renderSeeded({ accounts: [noName], browserMid: '3494360517708524' });
+  check('无头像且无昵称时退到 mid 首字符', s3.hasAvatar && !s3.img && s3.initial === '3', s3);
+
+  const s4 = await renderSeeded({ accounts: [withFace], browserMid: '' });
+  check(
+    '已登出（无 cur）时仍可见：保留圆点本体，不渲染头像',
+    !s4.hasAvatar && !s4.img && s4.initial === null,
+    s4
+  );
+}
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);
   process.exit(1);
