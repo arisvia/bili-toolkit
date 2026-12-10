@@ -159,30 +159,35 @@ export function readPlayerSnapshot() {
     if (p) {
       if (typeof p.getQuality === 'function') {
         const q = p.getQuality();
-        const qVal = typeof q === 'number' ? q : q && (q.nowQ || q.realQ || q.quality || 0);
+        // 实测 `getQuality()` 返回对象而非数字，真实档位在 **realQ**；nowQ 恒为 0。
+        // realQ 必须排在 nowQ 前面：靠「0 是 falsy」才落到 realQ 太脆，
+        // 一旦 nowQ 变成非 0 的中间态（如切换途中的目标档）就会读到错的值。
+        const qVal = typeof q === 'number' ? q : q && (q.realQ || q.nowQ || q.quality || 0);
         if (Number(qVal) > 0) out.quality = Number(qVal);
       }
       if (typeof p.getMediaInfo === 'function') {
         const mi = p.getMediaInfo();
         if (mi && typeof mi === 'object') {
-          const mime =
-            mi.mimeType ||
-            mi.videoCodec ||
-            (mi.videoInfo && (mi.videoInfo.mimeType || mi.videoInfo.codecs || mi.videoInfo.codec)) ||
-            '';
+          // 实测 getMediaInfo() 的字段名是 videoWidth / videoHeight，
+          // 而旧代码读的是 width / height —— 于是编码、码率、节点全部读不到，
+          // 面板只能退回去用接口清单里匹配的那条流，显示的是**标称带宽**而非实测值。
+          const vi = mi.videoInfo && typeof mi.videoInfo === 'object' ? mi.videoInfo : {};
+          const mime = mi.mimeType || mi.videoCodec || vi.mimeType || vi.codecs || vi.codec || '';
           const inferred = inferCodecFromMime(mime);
           if (inferred) out.codec = inferred;
-          const rate = Number(mi.videoDataRate || mi.videoBitrate || 0);
+          const rate = Number(mi.videoDataRate || mi.videoBitrate || vi.videoDataRate || 0);
           if (rate > 0) out.kbps = rate >= 100000 ? Math.round(rate / 1000) : Math.round(rate);
-          const vHost = mi.videoHost || (mi.videoInfo && mi.videoInfo.host) || '';
+          const vHost = mi.videoHost || vi.host || '';
           if (vHost) {
             const h = normalizeHost(vHost);
             out.cdnHost = h.host;
             out.cdnScore = h.score;
           }
-          if (Number(mi.width) > 0 && Number(mi.height) > 0) {
-            out.width = Number(mi.width);
-            out.height = Number(mi.height);
+          const mw = Number(mi.videoWidth || mi.width || vi.width || 0);
+          const mh = Number(mi.videoHeight || mi.height || vi.height || 0);
+          if (mw > 0 && mh > 0) {
+            out.width = mw;
+            out.height = mh;
           }
         }
       }

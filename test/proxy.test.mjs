@@ -987,6 +987,121 @@ console.log('\n[16] 当前播放信息与播放器实时状态同步（避免与
   );
 }
 
+console.log('\n[17] readPlayerSnapshot 读真实播放器字段（realQ 优先、videoWidth/videoHeight）');
+{
+  // 场景 A：实测 getQuality() 返回对象，真实档位在 realQ，nowQ 恒为 0。
+  // nowQ 若为非 0 的中间态（切换途中），旧顺序会读错 —— 必须 realQ 优先。
+  const ctx = makeContext();
+  const logMod = await loadPlainModule(ctx, 'src/core/log.js');
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({
+        oldA: null,
+        nowA: 0,
+        newA: 0,
+        oldQ: null,
+        nowQ: 80,
+        newQ: 0,
+        realQ: 112,
+        oldRQ: null
+      }),
+      getMediaInfo: () => ({})
+    }
+  };
+  ctx.document.querySelector = () => null;
+  const snap = logMod.readPlayerSnapshot();
+  check('nowQ 非 0 时仍优先取 realQ（真实档位）', snap.quality === 112, snap.quality);
+
+  // 场景 B：nowQ 为 0（常态）时同样取 realQ
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ nowQ: 0, realQ: 120, newQ: 0 }),
+      getMediaInfo: () => ({})
+    }
+  };
+  const snap2 = logMod.readPlayerSnapshot();
+  check('nowQ 为 0 时取 realQ', snap2.quality === 120, snap2.quality);
+
+  // 场景 C：getQuality() 返回数字（部分播放器实现）仍要兼容
+  ctx.unsafeWindow = { player: { getQuality: () => 64, getMediaInfo: () => ({}) } };
+  const snap3 = logMod.readPlayerSnapshot();
+  check('getQuality() 返回数字时兼容', snap3.quality === 64, snap3.quality);
+
+  // 场景 D：getMediaInfo() 的真实字段名是 videoWidth / videoHeight（实测），
+  // 旧代码读 width / height 全部落空 → 面板只能显示清单里的标称带宽。
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ nowQ: 0, realQ: 112 }),
+      getMediaInfo: () => ({
+        videoWidth: 1920,
+        videoHeight: 1080,
+        mimeType: 'video/mp4; codecs="avc1.640028"',
+        videoDataRate: 6600,
+        videoHost: 'upos-sz-estgcos.bilivideo.com'
+      })
+    }
+  };
+  ctx.document.querySelector = () => null;
+  const snap4 = logMod.readPlayerSnapshot();
+  check('从 videoWidth/videoHeight 读到分辨率', snap4.width === 1920 && snap4.height === 1080, {
+    w: snap4.width,
+    h: snap4.height
+  });
+  check('读到实测编码', snap4.codec === 7, snap4.codec);
+  check('读到实测码率', snap4.kbps === 6600, snap4.kbps);
+  check('读到实测节点', snap4.cdnHost === 'upos-sz-estgcos', snap4.cdnHost);
+
+  // 场景 E：旧字段名 width/height 仍要兼容（不同播放器版本）
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: 80 }),
+      getMediaInfo: () => ({ width: 1280, height: 720, mimeType: 'video/mp4; codecs="hev1.1.6.L120.90"' })
+    }
+  };
+  const snap5 = logMod.readPlayerSnapshot();
+  check(
+    '旧字段名 width/height 仍兼容',
+    snap5.width === 1280 && snap5.height === 720 && snap5.codec === 12,
+    snap5
+  );
+
+  // 场景 F：videoInfo 嵌套形状仍兼容
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: 80 }),
+      getMediaInfo: () => ({
+        videoInfo: {
+          width: 1920,
+          height: 1080,
+          mimeType: 'video/mp4; codecs="av01.0.08M.08"',
+          host: 'cn-hbyc-ct-01-01.bilivideo.com'
+        }
+      })
+    }
+  };
+  const snap6 = logMod.readPlayerSnapshot();
+  check(
+    'videoInfo 嵌套形状仍兼容',
+    snap6.width === 1920 &&
+      snap6.height === 1080 &&
+      snap6.codec === 13 &&
+      snap6.cdnHost === 'cn-hbyc-ct-01-01',
+    snap6
+  );
+
+  // 场景 G：播放器对象缺失时不抛错
+  ctx.unsafeWindow = {};
+  ctx.document.querySelector = () => null;
+  let threw = false;
+  let snap7 = null;
+  try {
+    snap7 = logMod.readPlayerSnapshot();
+  } catch (e) {
+    threw = true;
+  }
+  check('无 player 时不抛错', threw === false && snap7 && snap7.quality === 0, { threw, snap7 });
+}
+
 console.log('\n[14] -10403 必须经 nav 复核才允许标失效（防止正常大会员被误杀）');
 {
   // 场景 A：-10403 但文案不含任何「内容限制」关键词，账号本身完全正常
