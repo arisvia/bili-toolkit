@@ -141,9 +141,14 @@ function boot() {
    * 菜单注册、跨标签页同步、进度恢复都要照常生效。
    */
   if (!mountPanel()) {
+    /*
+     * 轮询必须封顶：body 正常几十毫秒内就会出现，但万一它永远不出现
+     * （极端环境），0ms 无上限轮询会退化成永久忙等，把 CPU 占满。
+     */
+    const mountStarted = Date.now();
     const mountTimer = setInterval(() => {
-      if (mountPanel()) clearInterval(mountTimer);
-    }, 0);
+      if (mountPanel() || Date.now() - mountStarted > 10000) clearInterval(mountTimer);
+    }, 50);
     // 兜底：DOMContentLoaded 时若还没挂上，再试一次
     document.addEventListener('DOMContentLoaded', () => {
       clearInterval(mountTimer);
