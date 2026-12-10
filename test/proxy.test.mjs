@@ -987,6 +987,194 @@ console.log('\n[16] 当前播放信息与播放器实时状态同步（避免与
   );
 }
 
+console.log('\n[14] -10403 必须经 nav 复核才允许标失效（防止正常大会员被误杀）');
+{
+  // 场景 A：-10403 但文案不含任何「内容限制」关键词，账号本身完全正常
+  // → 旧实现会直接 markInvalid（不可自愈）；新实现必须复核后放行。
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'vip-1',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'vip-1',
+        cookie: B_COOKIE,
+        mid: '999',
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({ code: -10403, message: '大会员专享' })
+  }));
+  replies.set('https://api.bilibili.com/x/web-interface/nav', () => ({
+    text: JSON.stringify({
+      code: 0,
+      data: {
+        mid: 999,
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        wbi_img: {
+          img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+          sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png'
+        }
+      }
+    })
+  }));
+  const api = await loadProxyModule(ctx);
+  const r = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1&cid=1&qn=32',
+    method: 'GET'
+  });
+  const saved = ctx.GM_getValue('b.accounts');
+  check('文案无限制关键词时仍回退 passthrough', r.passthrough === true, r);
+  check(
+    'nav 复核正常 → 账号不被误标失效',
+    saved.accounts[0].invalid === false && saved.accounts[0].vipStatus === 1,
+    saved.accounts[0]
+  );
+  check(
+    '确实发起了 nav 复核',
+    calls.some((c) => c.url.includes('/x/web-interface/nav')),
+    calls.map((c) => c.url.slice(0, 60))
+  );
+}
+{
+  // 场景 B：-10403 且 nav 复核确认账号真的没登录 → 应当标失效
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'vip-1',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'vip-1',
+        cookie: B_COOKIE,
+        mid: '999',
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({ code: -10403, message: '大会员专享' })
+  }));
+  replies.set('https://api.bilibili.com/x/web-interface/nav', () => ({
+    text: JSON.stringify({ code: -101, message: '账号未登录' })
+  }));
+  const api = await loadProxyModule(ctx);
+  await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1&cid=1&qn=32',
+    method: 'GET'
+  });
+  const saved = ctx.GM_getValue('b.accounts');
+  check('nav 复核确认未登录 → 正确标记失效', saved.accounts[0].invalid === true, saved.accounts[0]);
+}
+{
+  // 场景 C：nav 复核自己网络失败 → 绝不标失效（宁可降级也不能凭抖动打死好账号）
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'vip-1',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'vip-1',
+        cookie: B_COOKIE,
+        mid: '999',
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({ code: -10403, message: '大会员专享' })
+  }));
+  replies.set('https://api.bilibili.com/x/web-interface/nav', () => ({ networkError: true }));
+  const api = await loadProxyModule(ctx);
+  await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1&cid=1&qn=32',
+    method: 'GET'
+  });
+  const saved = ctx.GM_getValue('b.accounts');
+  check('nav 复核网络失败 → 不标失效', saved.accounts[0].invalid === false, saved.accounts[0]);
+}
+
+console.log('\n[15] cacheKey：跨端点同集共享、缺 cid 拒绝缓存、drm 不参与');
+{
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.cookie', B_COOKIE);
+  const api = await loadProxyModule(ctx);
+
+  const ogv = { id: 'ogv-playview-get', kind: 'ogv' };
+  const pgc = { id: 'pgc-playurl-v2', kind: 'video' };
+
+  const kPrefetch = api.cacheKey(
+    ogv,
+    'https://api.bilibili.com/ogv/player/playview?biz_type=ogv&scene=normal&ep_id=1391852&cid=31681349833',
+    ''
+  );
+  const kPlayer = api.cacheKey(
+    pgc,
+    'https://api.bilibili.com/pgc/player/web/v2/playurl?qn=0&ep_id=1391852&cid=31681349833&drm_tech_type=2&session=abc',
+    ''
+  );
+  check('番剧预热端点与播放器端点命中同一缓存键', kPrefetch === kPlayer && !!kPrefetch, {
+    kPrefetch,
+    kPlayer
+  });
+
+  const kNoCid = api.cacheKey(
+    pgc,
+    'https://api.bilibili.com/pgc/player/web/v2/playurl?qn=0&ep_id=1391852&drm_tech_type=2',
+    ''
+  );
+  check('缺 cid 时拒绝缓存（防跨集串流）', kNoCid === null, kNoCid);
+
+  const kDrm1 = api.cacheKey(
+    pgc,
+    'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=1&cid=2&drm_tech_type=1',
+    ''
+  );
+  const kDrm2 = api.cacheKey(
+    pgc,
+    'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=1&cid=2&drm_tech_type=2',
+    ''
+  );
+  check('drm_tech_type 不参与缓存键', kDrm1 === kDrm2, { kDrm1, kDrm2 });
+
+  const kEp1 = api.cacheKey(pgc, 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=111&cid=111', '');
+  const kEp2 = api.cacheKey(pgc, 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=222&cid=222', '');
+  check('不同集不共享缓存键', kEp1 !== kEp2, { kEp1, kEp2 });
+
+  const kLive = api.cacheKey(
+    { id: 'live-playinfo', kind: 'live' },
+    'https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id=123',
+    ''
+  );
+  check('直播按 room_id 正常生成缓存键', typeof kLive === 'string' && kLive.includes('room=123'), kLive);
+}
+
 console.log('');
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);

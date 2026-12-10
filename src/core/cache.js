@@ -60,8 +60,13 @@ export function cacheSet(key, value, ttl) {
 /**
  * 去重执行：同一个 key 在途时复用同一个 Promise。
  * 这是「打开一个视频时首屏只发一次 playurl」的关键。
+ *
+ * key 为 null/undefined 时**不去重**：调用方用它表示「这个请求无法安全标识」，
+ * 若照样登记，恰好同时到达的两个不同请求会互相复用结果 —— 比多发一次请求坏得多。
  */
 export function coalesce(key, factory) {
+  if (key === null || key === undefined) return Promise.resolve().then(factory);
+
   const hit = inflight.get(key);
   if (hit) {
     stats.coalesced++;

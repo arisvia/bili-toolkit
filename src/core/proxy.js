@@ -11,12 +11,15 @@ import { store } from './store.js';
 import { resolveEndpoint } from './endpoints.js';
 import { httpRequest, parseJsonSafe } from './transport.js';
 import { ensureMixinKey, getEffectiveCookie, hasCookie, getBCsrf, resolveStrategy } from './session.js';
-import { borrowAccountId, markInvalid } from './accounts.js';
+import { borrowAccountId, markInvalid, byId } from './accounts.js';
 import { signUrl, hasWbiSignature } from './wbi.js';
-import { patchJsonText, scoreCdnUrl } from './patch.js';
+import { patchJsonText, scoreCdnUrl, extractVipFromNav } from './patch.js';
 import { cacheGet, cacheSet, cacheClear, cacheGeneration, coalesce, cacheInfo } from './cache.js';
 import { log, stats, setCurrentMedia } from './log.js';
 import { recordMediaStreams } from './stream-export.js';
+
+/** nav 端点：-10403 复核账号是否真的失效时用（与 session.js 同一个地址） */
+const NAV_URL = 'https://api.bilibili.com/x/web-interface/nav';
 
 function shortCdnHost(rawUrl) {
   if (!rawUrl) return { host: '', score: null };
@@ -332,9 +335,19 @@ async function sendWithB(method, url, headers, body) {
  * 归一化缓存键：只保留决定响应内容的业务主键与当前代理配置，
  * 屏蔽掉 gaia_source / session / w_rid / wts / is_qn_trial 等页面动态参数，
  * 让首屏 prefetch 预热结果能被播放器的真实请求真正命中。
+ *
+ * 三条实测结论决定了这个形状（缺一不可）：
+ *   1. **键里不能带端点 id。** 番剧预热打的是 `/ogv/player/playview`，播放器起播打的却是
+ *      `/pgc/player/web/v2/playurl` —— 两个端点返回的是同一集的同一份流（实测 max/音频一致），
+ *      但只要键前缀不同就永远撞不上，预热等于白跑。所以这里按「业务主键 + 借用范围」归一。
+ *   2. **drm_tech_type 不参与响应内容。** 实测 drm=none/1/2 三种取值下 q / max / 流数量完全一致，
+ *      只有音频数组顺序不同 —— 而顺序我们本来就会按偏好重排。留着它只会让同一集多打几次。
+ *   3. **绝不能只靠 ep_id / bvid。** 播放器切集时的 URL 常常不带 cid，
+ *      键会退化成 `ep=…`；一旦两集的 ep_id 取值相同就会**跨集串缓存**，把上一集的流喂给下一集。
+ *      所以缺 cid 时宁可放弃缓存（返回 null），也不能赌。
  */
 export function cacheKey(ep, url, body) {
-  let identity = url;
+  let identity = '';
   try {
     const u = new URL(url);
     const sp = u.searchParams;
@@ -345,17 +358,21 @@ export function cacheKey(ep, url, body) {
     const epId = sp.get('ep_id');
     const seasonId = sp.get('season_id');
     const roomId = sp.get('room_id');
-    const drm = sp.get('drm_tech_type');
-    if (bvid) parts.push('bvid=' + bvid);
-    else if (avid) parts.push('avid=' + avid);
-    if (epId) parts.push('ep=' + epId);
-    else if (seasonId) parts.push('ss=' + seasonId);
-    if (cid) parts.push('cid=' + cid);
-    if (roomId) parts.push('room=' + roomId);
-    if (drm) parts.push('drm=' + drm);
-    if (parts.length) identity = parts.join('&');
+    if (roomId) {
+      parts.push('room=' + roomId);
+    } else {
+      if (bvid) parts.push('bvid=' + bvid);
+      else if (avid) parts.push('avid=' + avid);
+      if (epId) parts.push('ep=' + epId);
+      else if (seasonId) parts.push('ss=' + seasonId);
+      // cid 是「哪一集/哪一分P」的最终判据。缺了它就无法保证不跨集串缓存。
+      if (!cid) return null;
+      parts.push('cid=' + cid);
+    }
+    if (!parts.length) return null;
+    identity = parts.join('&');
   } catch {
-    /* 非法 URL 回退原串 */
+    return null;
   }
   const cfgKey =
     (ep.kind === 'live' ? store.getLiveQn() : store.getQuality()) +
@@ -369,7 +386,9 @@ export function cacheKey(ep, url, body) {
     store.getRegion() +
     ':' +
     (store.isPatchUi() ? '1' : '0');
-  return `${ep.id}|${identity}|${cfgKey}|${body ? body.length + ':' + body.slice(0, 64) : ''}`;
+  // 借用范围必须进键：同一集在「仅番剧」与「全部」下走的是不同链路（后者才代理）。
+  const scopeKey = ep.kind === 'live' ? 'live' : store.getBorrowScope();
+  return `${identity}|${scopeKey}|${cfgKey}|${body ? body.length + ':' + body.slice(0, 64) : ''}`;
 }
 
 /**
@@ -379,15 +398,80 @@ export function cacheKey(ep, url, body) {
 const RETRY_ON_ORIGINAL = new Set([-400, -403, -404, -405, -412]);
 
 /**
- * -10403 不仅代表大会员失效，B 站在地区版权限制、单点付费、充电专属影片上也会返回 -10403。
- * 命中这类内容级限制时绝不能把正常的大会员账号误标为失效。
+ * -10403 的语义是「这一集你没权限」，**不是**「你的账号失效了」。
+ *
+ * 实测它至少覆盖四种互不相干的情况：地区/版权限制、单点付费、充电专属、以及真正的权益不足。
+ * 其中前三种与账号健康无关。v1.4 只按文案正则过滤，于是「message 为空」或
+ * 「文案不含那几个关键词」时，一个完全正常的年度大会员会被标成失效 ——
+ * 而失效标记**不会自愈**，只能手动重探，表现就是用户看到的「代理突然失效了」。
+ *
+ * 所以这里的判据改成：-10403 一律先用 nav 复核账号本身，账号真的没登录/没会员才标失效。
+ * 文案正则降级为「快速放行」—— 命中就必然是内容限制，连 nav 都不用发。
  */
 const CONTENT_RESTRICTION_RE =
   /地区|区域|版权|境外|境内|付费|单点|购买|点播|充电|限免|仅限|area|region|copyright/i;
 
-function isAccountEntitlementFailure(code, message) {
+/** 文案已明确指向内容限制时，连 nav 复核都省掉 */
+function isContentRestrictionByMessage(message) {
+  return CONTENT_RESTRICTION_RE.test(String(message || ''));
+}
+
+/**
+ * 用 nav 复核借用源账号本身是否还健康。
+ * @returns {Promise<{alive:boolean, vip:boolean, reason:string}>}
+ *   alive=false 才是真的该标失效（服务端说没登录）
+ *   vip=false   是会员掉了（可能是刚过期），同样该标
+ */
+async function verifyBorrowAccount(accountId) {
+  try {
+    const acc = byId(accountId);
+    if (!acc || !acc.cookie) return { alive: false, vip: false, reason: 'no-account' };
+    const res = await httpRequest({
+      method: 'GET',
+      url: NAV_URL,
+      headers: { Referer: 'https://www.bilibili.com/' },
+      timeout: 10000,
+      cookie: acc.cookie,
+      strategyIdx: Math.max(0, store.getStrategy())
+    });
+    if (!res.ok) return { alive: true, vip: true, reason: 'nav-unreachable' };
+    const json = parseJsonSafe(res.text);
+    if (!json || json.code !== 0 || !json.data) {
+      // nav 自己都说没登录 → 凭据确实失效
+      return { alive: false, vip: false, reason: `nav code=${json ? json.code : 'null'}` };
+    }
+    const vip = extractVipFromNav(res.text);
+    return {
+      alive: true,
+      vip: Number(vip.vipStatus) === 1,
+      reason: `nav vipStatus=${vip.vipStatus}`
+    };
+  } catch (e) {
+    // 复核本身出错时**绝不**标失效：宁可让这一集降级，也不能凭网络抖动把好账号打死。
+    return { alive: true, vip: true, reason: 'verify-error:' + ((e && e.message) || e) };
+  }
+}
+
+/**
+ * 判定这次业务错误是否应把借用源标为失效。
+ * @returns {Promise<boolean>} true = 确认账号失效，可以 markInvalid
+ */
+async function shouldMarkAccountInvalid(code, message, accountId) {
+  // -101「账号未登录」是账号级结论，不需要复核。
   if (code === -101) return true;
-  if (code === -10403) return !CONTENT_RESTRICTION_RE.test(String(message || ''));
+  if (code !== -10403) return false;
+
+  if (isContentRestrictionByMessage(message)) {
+    log.info(`-10403 文案指向内容限制，不复核账号：${String(message).slice(0, 40)}`);
+    return false;
+  }
+
+  const v = await verifyBorrowAccount(accountId);
+  if (!v.alive || !v.vip) {
+    log.warn(`-10403 经 nav 复核确认账号失效（${v.reason}），标记为失效`);
+    return true;
+  }
+  log.info(`-10403 经 nav 复核账号正常（${v.reason}），判定为本集内容限制，不标失效`);
   return false;
 }
 
@@ -403,9 +487,11 @@ export function matchesBorrowScope(ep, scope = store.getBorrowScope()) {
 export async function handleProxy(ep, msg) {
   const method = msg.method || 'GET';
   const ttl = store.getCacheTtl();
+  // key 为 null 表示「无法安全地标识这一集」（通常是缺 cid），此时一律不读不写缓存：
+  // 宁可多发一次请求，也不能把别的集/别的账号的播放地址喂给播放器。
   const key = cacheKey(ep, msg.url, method === 'POST' ? msg.body : '');
 
-  const cached = cacheGet(key);
+  const cached = key ? cacheGet(key) : undefined;
   if (cached) {
     stats.cacheServed++;
     log.debug(`[缓存命中] ${ep.id}`);
@@ -461,7 +547,11 @@ export async function handleProxy(ep, msg) {
         stats.proxyFail++;
         stats.lastError = `${ep.id} code=${json.code} ${json.message || ''}`;
         log.warn(`代理返回业务错误 ${ep.id}：code=${json.code} ${json.message || ''}`);
-        if (isAccountEntitlementFailure(json.code, json.message) && curBorrowId) {
+        // -10403 默认不是「账号坏了」，必须经 nav 复核才允许标失效（见 shouldMarkAccountInvalid）。
+        const confirmed = curBorrowId
+          ? await shouldMarkAccountInvalid(json.code, json.message, curBorrowId)
+          : false;
+        if (confirmed && curBorrowId) {
           markInvalid(curBorrowId, `${json.code} ${json.message || ''}`);
           const nextBorrowId = borrowAccountId();
           // 池内仍有其他可用大会员账号时自动切换重试一次，避免当次播放直接降级
@@ -503,7 +593,7 @@ export async function handleProxy(ep, msg) {
     return { passthrough: true };
   });
 
-  if (!result.passthrough && ttl > 0 && myGen === cacheGeneration()) {
+  if (key && !result.passthrough && ttl > 0 && myGen === cacheGeneration()) {
     cacheSet(
       key,
       {

@@ -381,16 +381,24 @@ export async function identifyBrowserAccount() {
 }
 
 /**
- * 探测某个池内账号（用于「重探」按钮）。传 null 表示探当前借用源。
+ * 探测某个池内账号（用于「重探」按钮与启动期自愈）。传 null 表示探当前借用源。
  * 结果会写回该条目，因此面板上的会员标记不会停留在旧结论。
+ *
+ * 对**已在池里**的账号刻意用 adopt:false 原地回写，不走 addAccount 的收编路径：
+ * addAccount 会按 mid 去重并**替换掉同 mid 的另一条**（同号换新 SESSDATA 时这是对的），
+ * 但重探一个既有账号不该有能力删掉池里的其他条目。id 因此保持不变，
+ * 借用源 / 激活号的引用也不会被迁走。
  */
 export async function probeAccount(id) {
   const targetId = id || borrowAccountId();
   const acc = targetId ? byId(targetId) : null;
   if (targetId && !acc) return { ok: false, reason: '账号不存在' };
 
-  const r = await probeIdentity(acc ? acc.cookie : undefined);
-  if (r.ok && r.id) markProbed(r.id, r.account);
+  const r = await probeIdentity(acc ? acc.cookie : undefined, { adopt: false });
+  if (r.ok && targetId) {
+    markProbed(targetId, r.account);
+    r.id = targetId;
+  }
   return r;
 }
 

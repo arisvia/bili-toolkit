@@ -306,7 +306,10 @@ export const TEXT = {
     cookieProblem: '账号 Cookie 有问题：',
     autoBorrow: '当前登录号没有大会员，已自动改用',
     autoBorrowTail: '的权益取播放地址。',
-    autoReload: '首屏账号数据晚到，已自动刷新一次以接管播放。'
+    autoReload: '首屏账号数据晚到，已自动刷新一次以接管播放。',
+    autoProbeBegin: '正在后台核验账号身份（{n} 个）…',
+    autoProbeDone: '后台核验完成：恢复 {n} 个，失败 {m} 个',
+    autoProbeError: '后台核验异常：'
   },
 
   /* --- 菜单命令与通知 --- */

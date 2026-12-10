@@ -18,7 +18,7 @@ import { mountPanel, refreshPanel } from './ui/panel.js';
 import { registerMenus } from './ui/menu.js';
 import { cookieProblem, ensureMixinKey, hasCookie } from './core/session.js';
 import { pool, resolveBorrow } from './core/accounts.js';
-import { restorePlaybackProgress, invalidateBrowserWho } from './core/switcher.js';
+import { restorePlaybackProgress, invalidateBrowserWho, autoReprobe } from './core/switcher.js';
 function randomToken() {
   const buf = new Uint32Array(4);
   try {
@@ -84,10 +84,24 @@ function boot() {
       else refreshPanel();
     });
   };
+  /**
+   * 借用链自愈：后台静默重探「失效 / 未探测 / 过期」的账号。
+   * 放在账号就绪之后调用，绝不阻塞起播 —— 探回来就自动恢复借用，探不回来也不影响当前播放。
+   */
+  const healAccounts = () => {
+    try {
+      autoReprobe()
+        .then(() => refreshPanel())
+        .catch(() => {});
+    } catch (e) {
+      /* 自愈失败不影响播放 */
+    }
+  };
   if (store.isEnabled() && hasCookie()) {
     // 池子迁移或读取后同步补推一次，确保钩子与最新存储一致
     pushConfig(liveConfig());
     warmMixin();
+    healAccounts();
   } else if (store.isEnabled()) {
     // 部分脚本管理器在 document-start 首次读取 GM 存储时缓存尚未就绪，
     // hasCookie() 可能短暂为 false。静默轮询最多 15 秒（60 × 250ms），
@@ -113,6 +127,7 @@ function boot() {
           }, 300);
         }
         warmMixin();
+        healAccounts();
         refreshPanel();
       } else if (tries >= 60) {
         clearInterval(configTimer);

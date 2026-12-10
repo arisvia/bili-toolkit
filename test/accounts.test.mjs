@@ -1031,6 +1031,143 @@ console.log('\n[26] 大会员到期时间戳 vipDueDate 回写与视图暴露');
   check('overview 暴露 vipDueDate 供面板显示倒计时', row && row.vipDueDate === due, row);
 }
 
+console.log('\n[27] 启动期静默自愈：失效 / 未探测 / 过期账号自动重探');
+{
+  // nav 用指定 Cookie 请求时返回什么，由这里控制
+  const navReply = (opts) => {
+    const cookie = opts.cookie || '';
+    if (cookie.includes('b-sess')) {
+      return {
+        status: 200,
+        statusText: 'OK',
+        responseText: JSON.stringify({
+          code: 0,
+          data: {
+            mid: 222,
+            uname: 'VIP_B',
+            vipStatus: 1,
+            vipType: 2,
+            wbi_img: {
+              img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+              sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png'
+            }
+          }
+        }),
+        responseHeaders: ''
+      };
+    }
+    // 浏览器当前身份（对照组）
+    return {
+      status: 200,
+      statusText: 'OK',
+      responseText: JSON.stringify({
+        code: 0,
+        data: {
+          mid: 111,
+          uname: 'A',
+          vipStatus: 0,
+          vipType: 0,
+          wbi_img: {
+            img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+            sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png'
+          }
+        }
+      }),
+      responseHeaders: ''
+    };
+  };
+
+  const ctx = makeContext(
+    seedPool(
+      [
+        // 被标失效，但 Cookie 其实还活着 → 应当自愈
+        acc('vip-dead', B_COOKIE, { mid: '222', uname: 'VIP_B', vipStatus: 0, invalid: true }),
+        // 从未探过 → 应当被探到并进入借用候选
+        acc('vip-unprobed', B_COOKIE + '2', { mid: '', uname: '', vipStatus: 0, checkedAt: 0 }),
+        // 刚探过且正常 → 不该被重探
+        acc('vip-fresh', B_COOKIE + '3', { mid: '333', uname: 'FRESH', vipStatus: 1 })
+      ],
+      { activeId: 'vip-fresh', borrowId: '' }
+    )
+  );
+  let navCalls = 0;
+  ctx.GM_xmlhttpRequest = (opts) => {
+    navCalls++;
+    setTimeout(() => opts.onload(navReply(opts)), 0);
+  };
+
+  const accApi = await load('src/core/accounts.js', ctx);
+  const swApi = await load('src/core/switcher.js', ctx);
+  swApi.resetAutoProbeForTest();
+
+  check('自愈前：失效账号不被当作借用源', accApi.hasVip(accApi.byId('vip-dead')) === false);
+
+  const res = await swApi.autoReprobe();
+
+  check('只重探需要重探的 2 个账号', res.probed === 2, res);
+  check(
+    '失效账号被探回来并恢复会员身份',
+    accApi.byId('vip-dead').invalid === false && accApi.byId('vip-dead').vipStatus === 1,
+    accApi.byId('vip-dead')
+  );
+  check('未探测账号拿到了探测结论', accApi.byId('vip-unprobed').checkedAt > 0, accApi.byId('vip-unprobed'));
+  check('刚探过的账号没有被重复探测', accApi.byId('vip-fresh').uname === 'FRESH');
+  check('确实发起了 nav 请求', navCalls > 0, navCalls);
+
+  // 只跑一次：再次调用不应重复探测
+  const before = navCalls;
+  const res2 = await swApi.autoReprobe();
+  check('同一页面只自愈一次（不重复探测）', navCalls === before && res2.probed === res.probed, {
+    before,
+    after: navCalls
+  });
+}
+{
+  // 探测失败时不得抛错，也不得把账号状态改坏
+  const ctx = makeContext(
+    seedPool([acc('vip-dead', B_COOKIE, { mid: '222', uname: 'VIP_B', vipStatus: 0, invalid: true })], {
+      activeId: 'vip-dead',
+      borrowId: ''
+    })
+  );
+  ctx.GM_xmlhttpRequest = (opts) => {
+    setTimeout(() => opts.onerror({ status: 0 }), 0);
+  };
+  const accApi = await load('src/core/accounts.js', ctx);
+  const swApi = await load('src/core/switcher.js', ctx);
+  swApi.resetAutoProbeForTest();
+
+  let threw = false;
+  let res = null;
+  try {
+    res = await swApi.autoReprobe();
+  } catch (e) {
+    threw = true;
+  }
+  check('探测失败不抛错（不影响正在播放的视频）', threw === false, threw);
+  check('探测失败计入 failed', res && res.failed === 1, res);
+  check('探测失败不改动账号原有状态', accApi.byId('vip-dead').invalid === true, accApi.byId('vip-dead'));
+}
+{
+  // 全部账号都健康时不发任何请求
+  const ctx = makeContext(
+    seedPool([acc('vip-ok', B_COOKIE, { mid: '222', uname: 'VIP', vipStatus: 1 })], {
+      activeId: 'vip-ok',
+      borrowId: ''
+    })
+  );
+  let navCalls = 0;
+  ctx.GM_xmlhttpRequest = (opts) => {
+    navCalls++;
+    setTimeout(() => opts.onerror({ status: 0 }), 0);
+  };
+  await load('src/core/accounts.js', ctx);
+  const swApi = await load('src/core/switcher.js', ctx);
+  swApi.resetAutoProbeForTest();
+  const res = await swApi.autoReprobe();
+  check('全部健康时不发任何探测请求', res.probed === 0 && navCalls === 0, { res, navCalls });
+}
+
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);
   process.exit(1);

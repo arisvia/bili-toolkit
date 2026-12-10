@@ -195,6 +195,82 @@ export async function reprobeAll(onStep) {
 }
 
 /* ------------------------------------------------------------------ *
+ * 启动期静默自愈
+ * ------------------------------------------------------------------ */
+
+/** 同一页面的自愈只跑一次：SPA 路由切换不重复触发，也不与用户手点的重探叠加 */
+let autoProbePromise = null;
+
+/**
+ * 启动时静默重探「需要重探」的账号，让借用链自己恢复，不必手动点。
+ *
+ * 为什么需要它：失效标记（invalid）**不会自愈**。一旦账号被标失效，
+ * hasVip() 立刻变 false，resolveBorrow() 就此跳过它 —— 而全仓没有任何自动重探路径，
+ * 只能靠用户手动点「重探」。用户看到的就是「代理突然失效了，要我手动点」。
+ *
+ * 覆盖三种状态（缺一不可）：
+ *   · invalid      —— 被标失效的账号。Cookie 往往只是换了/过期，能探回来就自愈。
+ *   · checkedAt=0  —— 从未探过的账号。不探它就永远进不了借用候选（resolveBorrow 的 borrowUnprobed）。
+ *   · stale(>24h)  —— 探测结论过期。会员可能已开通或已过期，结论不更新就一直错。
+ *
+ * 刻意不做的事：
+ *   · 不并发：串行 + 250ms 间隔，避免瞬时并发触发风控（与 reprobeAll 一致）。
+ *   · 不抛错、不打断播放：任何失败都只记日志，绝不影响当前正在播放的视频。
+ *   · 不重试失败的账号：探不回来就保持原状，等下次启动或用户手动处理。
+ *
+ * @returns {Promise<{probed:number, healed:number, failed:number}>}
+ */
+export function autoReprobe() {
+  if (autoProbePromise) return autoProbePromise;
+
+  const targets = list().filter((a) => a && a.cookie && (a.invalid || needsProbe(a)));
+  if (!targets.length) {
+    autoProbePromise = Promise.resolve({ probed: 0, healed: 0, failed: 0 });
+    return autoProbePromise;
+  }
+
+  log.info(TEXT.startup.autoProbeBegin.replace('{n}', String(targets.length)));
+  autoProbePromise = (async () => {
+    let healed = 0;
+    let failed = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const before = targets[i];
+      let ok = false;
+      try {
+        const r = await probeAccount(before.id);
+        ok = !!r.ok;
+      } catch (e) {
+        ok = false;
+        log.warn(TEXT.startup.autoProbeError, (e && e.message) || e);
+      }
+      if (ok) {
+        // 「自愈」= 探之前不可用、探之后可用（会员回来了 / 失效标记被清）
+        const after = byId(before.id);
+        if (after && !after.invalid && Number(after.vipStatus) === 1) healed++;
+      } else {
+        failed++;
+      }
+      if (i < targets.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+    if (healed > 0 || failed > 0) {
+      syncLegacyMirror();
+      afterSwitch();
+    }
+    log.info(TEXT.startup.autoProbeDone.replace('{n}', String(healed)).replace('{m}', String(failed)));
+    return { probed: targets.length, healed, failed };
+  })();
+
+  return autoProbePromise;
+}
+
+/** 测试用：清掉「只跑一次」的闸门 */
+export function resetAutoProbeForTest() {
+  autoProbePromise = null;
+}
+
+/* ------------------------------------------------------------------ *
  * 借用源
  * ------------------------------------------------------------------ */
 
