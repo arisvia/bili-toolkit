@@ -189,10 +189,15 @@ export function readPlayerSnapshot() {
           // 而旧代码读的是 width / height —— 于是编码、码率、节点全部读不到，
           // 面板只能退回去用接口清单里匹配的那条流，显示的是**标称带宽**而非实测值。
           const vi = mi.videoInfo && typeof mi.videoInfo === 'object' ? mi.videoInfo : {};
-          const mime = mi.mimeType || mi.videoCodec || vi.mimeType || vi.codecs || vi.codec || '';
+          // 别名链必须对称：外层与 videoInfo 两层都要覆盖同一组字段名，
+          // 少一个就会在某种播放器形状下静默读到空（面板退回显示标称值）。
+          const mime =
+            mi.mimeType || mi.videoCodec || mi.codecs || vi.mimeType || vi.codecs || vi.codec || '';
           const inferred = inferCodecFromMime(mime);
           if (inferred) out.codec = inferred;
-          const rate = Number(mi.videoDataRate || mi.videoBitrate || vi.videoDataRate || 0);
+          const rate = Number(
+            mi.videoDataRate || mi.videoBitrate || vi.videoDataRate || vi.videoBitrate || 0
+          );
           if (rate > 0) out.kbps = rate >= 100000 ? Math.round(rate / 1000) : Math.round(rate);
           const vHost = mi.videoHost || vi.host || '';
           if (vHost) {
@@ -200,8 +205,23 @@ export function readPlayerSnapshot() {
             out.cdnHost = h.host;
             out.cdnScore = h.score;
           }
-          const mw = firstPositive(mi.videoWidth, mi.width, vi.width);
-          const mh = firstPositive(mi.videoHeight, mi.height, vi.height);
+          // 宽高必须取自**同一层**：外层有 videoWidth 而 height 只在 videoInfo 里时，
+          // 混着读会得到一对来自不同来源的尺寸。
+          const tierOuter =
+            firstPositive(mi.videoWidth) > 0 && firstPositive(mi.videoHeight) > 0
+              ? [firstPositive(mi.videoWidth), firstPositive(mi.videoHeight)]
+              : null;
+          const tierLegacy =
+            firstPositive(mi.width) > 0 && firstPositive(mi.height) > 0
+              ? [firstPositive(mi.width), firstPositive(mi.height)]
+              : null;
+          const tierInner =
+            firstPositive(vi.width) > 0 && firstPositive(vi.height) > 0
+              ? [firstPositive(vi.width), firstPositive(vi.height)]
+              : null;
+          const dim = tierOuter || tierLegacy || tierInner;
+          const mw = dim ? dim[0] : 0;
+          const mh = dim ? dim[1] : 0;
           if (mw > 0 && mh > 0) {
             out.width = mw;
             out.height = mh;
@@ -211,15 +231,27 @@ export function readPlayerSnapshot() {
     }
   } catch {}
 
-  try {
-    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-      const v = document.querySelector('.bpx-player-video-wrap video, #bilibili-player video, video');
-      if (v && v.videoWidth > 0 && v.videoHeight > 0) {
-        out.width = v.videoWidth;
-        out.height = v.videoHeight;
+  /*
+   * <video> 兜底只在 getMediaInfo() **没给出**分辨率时使用。
+   *
+   * 早先这里无条件覆盖：querySelector 按文档顺序返回第一个匹配任一分支的元素，
+   * 页头/推广位的 <video> 排在播放器之前时，裸 `video` 分支会赢，把刚刚读到的
+   * videoWidth/videoHeight 实测值冲掉 —— 而 getMediaInfo() 才是权威来源。
+   */
+  if (out.width <= 0 || out.height <= 0) {
+    try {
+      if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+        const v =
+          document.querySelector('.bpx-player-video-wrap video') ||
+          document.querySelector('#bilibili-player video') ||
+          document.querySelector('video');
+        if (v && v.videoWidth > 0 && v.videoHeight > 0) {
+          out.width = v.videoWidth;
+          out.height = v.videoHeight;
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
   return out;
 }
 

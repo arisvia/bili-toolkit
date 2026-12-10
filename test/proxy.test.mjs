@@ -1152,6 +1152,82 @@ console.log('\n[17] readPlayerSnapshot 读真实播放器字段（realQ 优先�
   const snapJ = logMod.readPlayerSnapshot();
   check('全为 0 时保持 0（不编造）', snapJ.quality === 0 && snapJ.width === 0 && snapJ.height === 0, snapJ);
 
+  // 场景 K：别名链必须对称 —— 外层与 videoInfo 两层都要覆盖同一组字段名。
+  // 早先 rate 缺 vi.videoBitrate、mime 缺 mi.codecs，某种播放器形状下会静默读到空，
+  // 面板退回显示清单里的标称带宽/编码 —— 与这次要修的是同一类 bug。
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: 112 }),
+      getMediaInfo: () => ({
+        videoInfo: {
+          width: 1920,
+          height: 1080,
+          videoBitrate: 6600,
+          host: 'upos-sz-estgcos.bilivideo.com'
+        }
+      })
+    }
+  };
+  ctx.document.querySelector = () => null;
+  const snapK = logMod.readPlayerSnapshot();
+  check('videoInfo.videoBitrate 能读到码率', snapK.kbps === 6600, snapK.kbps);
+
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: 112 }),
+      getMediaInfo: () => ({ codecs: 'video/mp4; codecs="avc1.640028"' })
+    }
+  };
+  const snapK2 = logMod.readPlayerSnapshot();
+  check('外层 codecs 能读到编码', snapK2.codec === 7, snapK2.codec);
+
+  // 场景 L：宽高必须取自**同一层**，不能混着读。
+  // 外层只有 videoWidth（1920）、height 只在 videoInfo 里（360）：
+  // 旧实现按字段各取第一个非零值 → 1920×360（一对来自不同来源的尺寸）。
+  // 新实现整层回退：外层不完整就退到完整的内层 → 640×360。
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: 112 }),
+      getMediaInfo: () => ({ videoWidth: 1920, videoInfo: { width: 640, height: 360 } })
+    }
+  };
+  ctx.document.querySelector = () => null;
+  const snapL = logMod.readPlayerSnapshot();
+  check(
+    '宽高取自同一层（外层不完整时整层退到内层，不混成 1920×360）',
+    snapL.width === 640 && snapL.height === 360,
+    { w: snapL.width, h: snapL.height }
+  );
+
+  // 场景 M：<video> 兜底不得覆盖 getMediaInfo() 的实测值。
+  // querySelector 按文档顺序返回第一个匹配任一分支的元素，页头 <video> 排在前面时会赢。
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: 112 }),
+      getMediaInfo: () => ({ videoWidth: 1920, videoHeight: 1080 })
+    }
+  };
+  ctx.document.querySelector = () => ({ videoWidth: 640, videoHeight: 360 });
+  const snapM = logMod.readPlayerSnapshot();
+  check('getMediaInfo 有值时 <video> 兜底不覆盖', snapM.width === 1920 && snapM.height === 1080, {
+    w: snapM.width,
+    h: snapM.height
+  });
+
+  // 场景 N：getMediaInfo 没给分辨率时，<video> 兜底仍然生效
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: 112 }),
+      getMediaInfo: () => ({})
+    }
+  };
+  ctx.document.querySelector = () => ({ videoWidth: 1280, videoHeight: 720 });
+  const snapN = logMod.readPlayerSnapshot();
+  check('getMediaInfo 无值时 <video> 兜底生效', snapN.width === 1280 && snapN.height === 720, {
+    w: snapN.width,
+    h: snapN.height
+  });
+
   ctx.unsafeWindow = {};
   ctx.document.querySelector = () => null;
   let threw = false;
