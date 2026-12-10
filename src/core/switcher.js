@@ -515,44 +515,23 @@ export async function overviewAsync() {
   let row = who.mid ? o.rows.find((r) => r.mid && r.mid === who.mid) : null;
 
   /*
-   * activeId 与浏览器真实登录态对齐 —— 这是「双向同步」里缺失的那一半。
+   * activeId 跟到浏览器登录态。**只在登录的号能在池里命中时**回写。
    *
-   * 旧行为：activeId 只在 switchLoginTo() 与 addAccount() 里更新，用户在 B 站
-   * 官网自己换号登录后池子毫不知情，界面继续把旧号标成「登录中」。
-   * overviewAsync 算出了 browserMismatch 却只用于显示，从不回写。
-   *
-   * 现在：**只在浏览器登录的号能在池里命中时**回写 activeId。
-   *
-   * 刻意**不**在「登录的号不在池里」时清空 activeId：
-   *   · resolveBorrow() 依赖 activeId 决定借用链，清空会让借用源跟着消失，
-   *     并把原因误报成「账号池为空」（实测复现过）；
-   *   · 那种状态下 browserMismatch 已经如实告诉界面「标记不可信」，
-   *     而借用照常工作 —— 保留 activeId 才是无损的。
-   * 浏览器未登录时同样不动：登出不该改动池子记录。
-   *
-   * 只在真的不一致时才写存储：面板每次渲染都会调本函数，无条件写会变成高频 GM 写入。
+   * 登录的号不在池里时**刻意不清空** activeId：resolveBorrow() 靠它决定借用链，
+   * 清空会让借用源消失并误报「账号池为空」；此时 browserMismatch 已如实告知界面。
+   * 登出同样不动池子记录。
    */
   if (who.mid && row && o.activeId !== row.id) {
     /*
-     * 写之前必须确认这个 mid **此刻**仍然成立，否则两个标签页会来回覆盖。
-     *
-     * browserWhoCache 有 30 秒 TTL 且是每个标签页各自的。用户在标签页 B 切号
-     * （switchLoginTo → setActiveId(Y)）之后，标签页 A 还握着 who.mid = X，
-     * 此时 A 的面板一渲染就会把 activeId 写回 X，把 B 的切换撤销；B 收到远端变更
-     * 又写回 Y…… 每次远端写还会让对方 resetCache()，播放缓存被反复清空约 30 秒。
-     *
-     * 判据：浏览器 Cookie 里的 DedeUserID 与 who.mid 一致才写。不一致说明
-     * who 是缓存里的旧值，Cookie 才是此刻的真相 —— 直接作废缓存，不写。
+     * browserWhoCache 是每页各自、TTL 30s 的。写之前用 Cookie 核对此刻的 mid ——
+     * 否则两个标签页会来回覆盖 activeId，并反复清空播放缓存。
      */
     const cookieMidNow =
       typeof document !== 'undefined' ? parseCookie(document.cookie || '').DedeUserID || '' : '';
     if (cookieMidNow && cookieMidNow !== who.mid) {
       /*
-       * 作废缓存后**必须用 Cookie 的身份**重新组装视图，不能把刚判定为过期的 who
-       * 再传回去 —— overviewAsyncAfterSync 会用它覆盖 overview() 刚算对的 browserMid。
-       * 实测：rows 里 isActive 已经是 Cookie 那个号，browserMid/inPoolId 却还是旧号，
-       * 同一个返回值自相矛盾，面板会把**错误的账号**标成「登录中」。
-       * 昵称/头像/会员状态留空（下一轮 nav 会补），宁可少显示也不能显示错的。
+       * who 已过期，不能再拿它组装视图：overviewAsyncAfterSync 会用它覆盖
+       * browserMid，把旧号标成「登录中」。昵称/头像留空，下一轮 nav 补。
        */
       invalidateBrowserWho();
       return overviewAsyncAfterSync(
@@ -561,12 +540,8 @@ export async function overviewAsync() {
       );
     }
     /*
-     * 回写 activeId 会改变 resolveBorrow() 的结果（自动借用源跟着激活号走），
-     * 而缓存里可能还留着**旧借用源**取回来的播放地址 —— 不清缓存就会把旧账号的流
-     * 继续供出去最多一个 TTL。其它所有改身份的地方（switchLoginTo / addAccount /
-     * useAsBorrowSource）都走 afterSwitch()，这里不能例外。
-     *
-     * 只在借用源**真的变了**时才清：仅仅同步标记不该让正在播放的视频重新取流。
+     * 借用源真的变了才清缓存：缓存里可能还留着旧借用源的播放地址；
+     * 只同步标记不该让正在播放的视频重新取流。
      */
     const borrowBefore = o.borrowId;
     setActiveId(row.id);
@@ -576,12 +551,11 @@ export async function overviewAsync() {
       pushConfig(liveConfig());
     }
     log.info(TEXT.startup.activeSynced, who.uname || who.mid, TEXT.startup.activeSyncedInPool);
-    // 回写后重新取一次视图，保证本次返回值与存储一致（界面与代理必须同源）
+    // 重新取视图，保证返回值与存储一致（界面与代理必须同源）
     return overviewAsyncAfterSync(who, readBrowserCookie());
   }
 
-  // 能不能一键导入，取决于**此刻** document.cookie 里有没有 SESSDATA ——
-  // 运行时探测而不是写死结论。不同浏览器 / 扩展 / 站点版本下都可能不同。
+  // 能否一键导入取决于此刻 document.cookie 里有没有 SESSDATA，运行时探测
   const bc = readBrowserCookie();
 
   return Object.assign(o, {

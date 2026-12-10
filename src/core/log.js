@@ -146,13 +146,8 @@ export function setCurrentMedia(epId, summary, cache) {
 }
 
 /**
- * 取第一个**数值上非零**的候选。
- *
- * 为什么不能直接 `a || b || c`：播放器字段可能是字符串 `"0"`，
- * 而 `"0"` 在 JS 里是真值 —— 会短路掉后面所有回退，整个读取退化成 0。
- * 实测 `{realQ:'0', nowQ:116}` 用 `||` 得到 0（应 116），
- * `{videoWidth:'0', width:1920}` 得到 0×0（应 1920×1080），
- * 正是这些字段名修正想解决的那个症状。
+ * 取第一个**数值上非零**的候选。不能用 `a || b || c`：播放器字段可能是字符串
+ * `"0"`，在 JS 里是真值，会短路掉整条回退链（`{realQ:'0', nowQ:116}` → 0）。
  */
 function firstPositive(...cands) {
   for (const c of cands) {
@@ -176,21 +171,17 @@ export function readPlayerSnapshot() {
     if (p) {
       if (typeof p.getQuality === 'function') {
         const q = p.getQuality();
-        // 实测 `getQuality()` 返回对象而非数字，真实档位在 **realQ**；nowQ 恒为 0。
-        // realQ 必须排在 nowQ 前面：靠「0 是 falsy」才落到 realQ 太脆，
-        // 一旦 nowQ 变成非 0 的中间态（如切换途中的目标档）就会读到错的值。
+        // getQuality() 返回对象，真实档位在 realQ（nowQ 恒为 0）。realQ 必须排在
+        // nowQ 前：靠「0 是 falsy」才落到 realQ 太脆，nowQ 变非 0 时会读到错的值。
         const qVal = typeof q === 'number' ? q : q && firstPositive(q.realQ, q.nowQ, q.quality);
         if (qVal > 0) out.quality = qVal;
       }
       if (typeof p.getMediaInfo === 'function') {
         const mi = p.getMediaInfo();
         if (mi && typeof mi === 'object') {
-          // 实测 getMediaInfo() 的字段名是 videoWidth / videoHeight，
-          // 而旧代码读的是 width / height —— 于是编码、码率、节点全部读不到，
-          // 面板只能退回去用接口清单里匹配的那条流，显示的是**标称带宽**而非实测值。
+          // 字段名是 videoWidth / videoHeight，没有 width / height
           const vi = mi.videoInfo && typeof mi.videoInfo === 'object' ? mi.videoInfo : {};
-          // 别名链必须对称：外层与 videoInfo 两层都要覆盖同一组字段名，
-          // 少一个就会在某种播放器形状下静默读到空（面板退回显示标称值）。
+          // 别名链两层必须对称，少一个就会在某种播放器形状下静默读到空
           const mime =
             mi.mimeType || mi.videoCodec || mi.codecs || vi.mimeType || vi.codecs || vi.codec || '';
           const inferred = inferCodecFromMime(mime);
@@ -205,8 +196,7 @@ export function readPlayerSnapshot() {
             out.cdnHost = h.host;
             out.cdnScore = h.score;
           }
-          // 宽高必须取自**同一层**：外层有 videoWidth 而 height 只在 videoInfo 里时，
-          // 混着读会得到一对来自不同来源的尺寸。
+          // 宽高必须取自同一层，否则会得到一对来自不同来源的尺寸
           const tierOuter =
             firstPositive(mi.videoWidth) > 0 && firstPositive(mi.videoHeight) > 0
               ? [firstPositive(mi.videoWidth), firstPositive(mi.videoHeight)]
@@ -231,13 +221,8 @@ export function readPlayerSnapshot() {
     }
   } catch {}
 
-  /*
-   * <video> 兜底只在 getMediaInfo() **没给出**分辨率时使用。
-   *
-   * 早先这里无条件覆盖：querySelector 按文档顺序返回第一个匹配任一分支的元素，
-   * 页头/推广位的 <video> 排在播放器之前时，裸 `video` 分支会赢，把刚刚读到的
-   * videoWidth/videoHeight 实测值冲掉 —— 而 getMediaInfo() 才是权威来源。
-   */
+  // <video> 兜底只在 getMediaInfo() 没给出分辨率时用：querySelector 按文档顺序
+  // 返回第一个匹配项，页头/推广位的 <video> 排在播放器之前时会覆盖实测值。
   if (out.width <= 0 || out.height <= 0) {
     try {
       if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {

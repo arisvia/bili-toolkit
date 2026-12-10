@@ -333,27 +333,15 @@ async function sendWithB(method, url, headers, body) {
  * ------------------------------------------------------------------ */
 /**
  * 归一化缓存键：只保留决定响应内容的业务主键与当前代理配置，
- * 屏蔽掉 gaia_source / session / w_rid / wts / is_qn_trial 等页面动态参数，
- * 让首屏 prefetch 预热结果能被播放器的真实请求真正命中。
+ * 屏蔽 gaia_source / session / w_rid / wts / is_qn_trial 等动态参数，
+ * 让 prefetch 预热能被播放器的真实请求命中。
  *
- * 四条实测结论决定了这个形状（缺一不可）：
- *   1. **键里必须带端点 id。** 曾为了「让预热撞上」把 ep.id 去掉，结果 4 个端点
- *      （pgc-playurl-v2 / pgc-playurl-v2-post / ogv-playview-get / pugv-playurl）
- *      全部映射到同一个 `ep=<id>` —— coalesce 会把一个端点的响应体喂给另一个端点，
- *      而它们的响应形状并不相同（`data.playurl` vs `result.video_info`），
- *      播放器侧静默坏掉。同一 path 的 GET 与 POST 在 body 为空时也会撞。
- *      去掉 ep.id 的原始理由（预热打 playview、播放器打 playurl、前缀不同撞不上）
- *      **已经不成立**：f73acee 起预热打的就是播放器同一个端点 `/pgc/player/web/v2/playurl`。
- *   2. **drm_tech_type 必须进键。** 曾因「实测 q / max / 流数量完全一致」把它去掉，
- *      但流数量一致不等于响应可互换 —— DRM 变体的 dash.video[].baseUrl 可能是另一套地址，
- *      预热不带、播放器带 drm_tech_type=2 时命中同一份缓存就会喂错响应体。
- *      代价只是同一集在两种 DRM 取值下各取一次流。
- *   3. **判据按端点类型分开。** 播放器的番剧请求**只带 ep_id、不带 cid**
- *      （实测：`.../pgc/player/web/v2/playurl?…&ep_id=1231560&drm_tech_type=2`），
- *      所以番剧有 ep_id 即可成键。
- *      UGC 则不同：同一 bvid 下有多个分P，**只有 cid 能区分**，缺 cid 必须拒绝缓存。
- *   4. **season_id 刻意不用**：它标识整季而非单集，同一季下不同集只带 season_id 时
- *      会得到同一个键 → 跨集串流。这类请求返回 null（不读不写不去重）。
+ * 约束（改动前先读，违反任何一条都会静默坏掉）：
+ *   · 键必须带端点 id。4 个番剧端点共享 `ep=<id>`，而响应形状不同
+ *     （`data.playurl` vs `result.video_info`），coalesce 会把一个的响应喂给另一个。
+ *   · drm_tech_type 必须进键。DRM 变体的 baseUrl 可能是另一套地址，不能互换。
+ *   · 番剧按 ep_id 成键、**不带 cid**（播放器请求就不带 cid，带上反而撞不上）。
+ *   · season_id 不用：它标识整季，同季不同集会得到同一个键 → 跨集串流。
  */
 export function cacheKey(ep, url, body) {
   let identity = '';
@@ -365,32 +353,21 @@ export function cacheKey(ep, url, body) {
     const avid = sp.get('avid') || sp.get('aid');
     const cid = sp.get('cid');
     const epId = sp.get('ep_id');
-    // season_id **刻意不用**（origin/main 曾用 `ss=` 成键）：它标识整季而非单集，
-    // 同一季下的不同集只带 season_id 时会得到同一个键 → 跨集串流。
-    // 现在这类请求返回 null（不读不写不去重），宁可多发一次请求也绝不串流。
+    // season_id 刻意不用（见函数头）：这类请求无法安全标识一集，返回 null
     const roomId = sp.get('room_id');
     if (roomId) {
       parts.push('room=' + roomId);
     } else if (epId) {
-      // 番剧：ep_id 唯一标识一集。**故意不带 cid** —— 预热带 cid、播放器请求不带，
-      // 带上就又撞不上了；同一集内多个 cid 是不同清晰度，共用一份缓存正是我们要的。
+      // 番剧：ep_id 唯一标识一集。故意不带 cid（见函数头）
       parts.push('ep=' + epId);
     } else {
-      // UGC：同一 bvid 下有多个分P，只有 cid 能区分是哪一集
+      // UGC：同一 bvid 下有多个分P，只有 cid 能区分
       if (bvid) parts.push('bvid=' + bvid);
       else if (avid) parts.push('avid=' + avid);
       if (!cid) return null;
       parts.push('cid=' + cid);
     }
-    /*
-     * drm_tech_type **必须**进键（评审 1e 指出早先去掉它的依据不够）。
-     *
-     * 实测它不影响 q / max / 流数量与音频顺序，但「流数量一致」不等于
-     * 「响应可以互换」：DRM 变体的 dash.video[].baseUrl 可能是另一套地址。
-     * 预热不带 drm_tech_type、播放器带 drm_tech_type=2 时命中同一份缓存，
-     * 播放器就会拿到非 DRM 的响应体 —— 表现为播放失败或静默降级。
-     * 代价只是同一集在两种 DRM 取值下各取一次流。
-     */
+    // drm_tech_type 必须进键（见函数头）
     const drm = sp.get('drm_tech_type');
     if (drm) parts.push('drm=' + drm);
     if (!parts.length) return null;
@@ -422,15 +399,10 @@ export function cacheKey(ep, url, body) {
 const RETRY_ON_ORIGINAL = new Set([-400, -403, -404, -405, -412]);
 
 /**
- * -10403 的语义是「这一集你没权限」，**不是**「你的账号失效了」。
- *
- * 实测它至少覆盖四种互不相干的情况：地区/版权限制、单点付费、充电专属、以及真正的权益不足。
- * 其中前三种与账号健康无关。v1.4 只按文案正则过滤，于是「message 为空」或
- * 「文案不含那几个关键词」时，一个完全正常的年度大会员会被标成失效 ——
- * 而失效标记**不会自愈**，只能手动重探，表现就是用户看到的「代理突然失效了」。
- *
- * 所以这里的判据改成：-10403 一律先用 nav 复核账号本身，账号真的没登录/没会员才标失效。
- * 文案正则降级为「快速放行」—— 命中就必然是内容限制，连 nav 都不用发。
+ * -10403 是「这一集你没权限」，**不是**「账号失效了」。
+ * 它覆盖地区/版权限制、单点付费、充电专属与真正的权益不足，前三种与账号健康无关。
+ * 而失效标记不会自愈，只能手动重探 —— 所以一律先用 nav 复核账号本身。
+ * 文案正则只作快速放行：命中就必然是内容限制，连 nav 都不用发。
  */
 const CONTENT_RESTRICTION_RE =
   /地区|区域|版权|境外|境内|付费|单点|购买|点播|充电|限免|仅限|area|region|copyright/i;
@@ -441,20 +413,10 @@ function isContentRestrictionByMessage(message) {
 }
 
 /**
- * 用 nav 复核借用源账号本身是否还健康。
- *
- * 判据必须**保守**：标失效是不可自愈的（只能手动重探），而复核本身可能因为
- * 与账号健康无关的原因失败。三条硬规则：
- *   1. nav 请求本身失败（网络/超时）→ 绝不标失效。
- *   2. nav 返回的不是成功信封（风控页 / HTML / -412 限流 / -400 等）→ **绝不**标失效。
- *      这些是「复核没做成」，不是「账号死了」。早先把 JSON 层错误当成死亡判决，
- *      一次限流就能把健康的年度大会员打死。
- *   3. nav 成功但返回的 mid **不是**被复核的账号 → Cookie 没送出去（管理器不支持指定
- *      Cookie、或 strategy 不对），此时读到的 vipStatus 属于**浏览器那个号**，
- *      不能拿来判断 B。必须重新用别的方式复核，而不是直接采信。
- *
- * 只有「nav 明确说该账号没登录（isLogin=false 或 code=-101）」或「确认是该账号且会员掉了」
- * 才允许标失效。
+ * 用 nav 复核借用源账号是否还健康。判据必须保守 —— 标失效不可自愈，
+ * 而复核本身可能因与账号健康无关的原因失败。**只有**这两种情况允许标失效：
+ * nav 明确说该账号没登录，或确认是该账号且会员掉了。
+ * 其余（网络失败 / 非成功信封 / 返回的 mid 不是该账号）一律不判死。
  *
  * @returns {Promise<{alive:boolean, vip:boolean, reason:string}>}
  */
@@ -466,9 +428,7 @@ async function verifyBorrowAccount(accountId) {
       method: 'GET',
       url: NAV_URL,
       headers: { Referer: 'https://www.bilibili.com/' },
-      // 复核超时必须远小于钩子的 15s 总超时：handleProxy 的 failover 循环最多两轮，
-      // 两轮各等一次 10s 复核就会超预算 —— 钩子先超时并 passthrough，而 markInvalid
-      // 已经落库了，用户看到的是卡顿 + 一次可能错误的失效标记。
+      // 必须远小于钩子的 15s 总预算：failover 最多两轮，两轮各等 10s 就会超时
       timeout: 4000,
       cookie: acc.cookie,
       strategyIdx: Math.max(0, store.getStrategy())
@@ -477,13 +437,13 @@ async function verifyBorrowAccount(accountId) {
 
     const json = parseJsonSafe(res.text);
     if (!json) return { alive: true, vip: true, reason: 'nav-not-json（风控页/HTML），不判死' };
-    // 只有 -101「账号未登录」是明确的死亡判决；其它业务码都是「复核没做成」
+    // 只有 -101「未登录」是明确的死亡判决，其它业务码都是「复核没做成」
     if (json.code === -101) return { alive: false, vip: false, reason: 'nav code=-101 未登录' };
     if (json.code !== 0 || !json.data) {
       return { alive: true, vip: true, reason: `nav code=${json.code}（非成功信封），不判死` };
     }
 
-    // 身份核对：nav 必须回的是**这个**账号，否则 Cookie 根本没送出去
+    // 身份核对：nav 回的不是这个账号 → Cookie 没送出去，读到的权益属于浏览器那个号
     const who = extractMidFromNav(res.text);
     if (who.mid && acc.mid && String(who.mid) !== String(acc.mid)) {
       return {
@@ -500,7 +460,7 @@ async function verifyBorrowAccount(accountId) {
       reason: `nav vipStatus=${vip.vipStatus}`
     };
   } catch (e) {
-    // 复核本身出错时**绝不**标失效：宁可让这一集降级，也不能凭网络抖动把好账号打死。
+    // 复核出错绝不标失效：宁可本集降级，也不凭网络抖动把好账号打死
     return { alive: true, vip: true, reason: 'verify-error:' + ((e && e.message) || e) };
   }
 }
@@ -511,11 +471,8 @@ async function verifyBorrowAccount(accountId) {
  */
 async function shouldMarkAccountInvalid(code, message, accountId) {
   /*
-   * -101「账号未登录」曾经直接标失效，但它是**最可能误杀**的一个码：
-   * 浏览器自己没登录、且脚本管理器送不出指定 Cookie 时（老版本 Violentmonkey /
-   * Greasemonkey —— STRATEGIES 存在的理由），每个代理请求都是匿名发出，
-   * 服务端回 -101，于是一个完全健康的年度大会员被标失效且不会自愈。
-   * 这与 -10403 是同一类误杀，必须同样经 nav 复核。
+   * -101 与 -10403 同样可能误杀：浏览器未登录且管理器送不出指定 Cookie 时，
+   * 每个代理请求都是匿名发出，服务端回 -101 —— 健康的号会被标失效且不自愈。
    */
   if (code !== -101 && code !== -10403) return false;
   if (code === -10403 && isContentRestrictionByMessage(message)) {

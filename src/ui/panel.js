@@ -74,11 +74,7 @@ function state() {
   const o = overview();
   const borrowAcc = o.rows.find((r) => r.isBorrow);
   if (borrowAcc && borrowAcc.invalid) return { ok: false, dot: '#f56c6c', note: TEXT.badge.invalid };
-  /*
-   * 锁定的借用源没有权益时，借用**静默无效** —— 画质不会变，而用户看不到任何线索。
-   * 面板账号页有警告横幅，但默认打开的是播放页，dock 是唯一始终可见的表面，
-   * 所以这里必须同样给出信号（resolveBorrow 已经用 reason 把原因带回来了）。
-   */
+  // 锁定的借用源没有权益时借用静默无效；dock 是唯一始终可见的表面，必须给信号
   if (o.borrowMode === 'manual' && o.borrowReason) return { ok: false, dot: '#e6a23c', note: o.borrowReason };
   if (stats.proxyFail > 0 && stats.proxyOk === 0)
     return { ok: false, dot: '#f56c6c', note: TEXT.badge.failing };
@@ -676,8 +672,7 @@ function buildPanel(panel) {
       const tip = el('div', 'banner warn', '📌 ' + TEXT.pool.manualBorrow);
       poolList.appendChild(tip);
     }
-    // 锁定了一个没权益 / 已失效的借用源时必须说出来 —— 否则借用静默无效，
-    // 用户只会看到「画质没变」而没有任何线索。resolveBorrow 用 reason 带回原因。
+    // 锁定没权益 / 已失效的借用源时必须说出来，否则借用静默无效、用户毫无线索
     if (o.borrowMode === 'manual' && o.borrowReason) {
       const warn = el('div', 'banner warn', '⚠ ' + o.borrowReason);
       poolList.appendChild(warn);
@@ -1411,11 +1406,8 @@ export function mountPanel() {
   }
   /*
    * @run-at document-start 时 body / head / documentElement 可能都还不存在
-   * （实测：三者同时为 null）。此时 appendChild 必然抛 TypeError，而 boot() 里
-   * mountPanel() 之后的 registerMenus() / restorePlaybackProgress() / store.onChange()
-   * 会全部不执行 —— 表现为「面板与悬浮窗彻底不出现」，刷新一次又好了。
-   *
-   * 所以这里不能硬失败：拿不到挂载点就返回 false，由调用方等 DOM 就绪后重试。
+   * （实测三者同时为 null），appendChild 必然抛 TypeError 并打断 boot() 后半段。
+   * 所以拿不到挂载点就返回 false，由调用方等 DOM 就绪后重试。
    */
   const host = document.body || document.documentElement;
   if (!host) return false;
@@ -1466,8 +1458,7 @@ export function mountPanel() {
       }
     });
     document.addEventListener('DOMContentLoaded', () => dock.renderDot());
-    // 2 秒刷新一次徽标。root 被摘掉后重挂会再进本函数，所以必须只装一次，
-    // 否则长会话里每重挂一次就多一个永久 interval 与一个 keydown 监听。
+    // root 被摘掉后重挂会再进本函数，必须只装一次，否则监听与 interval 会叠加
     setInterval(() => dock.renderDot(), 2000);
   }
   overviewAsync()
@@ -1487,13 +1478,8 @@ export function openPanel() {
 /** 外部（如代理完成或跨标签页同步）要求刷新徽标与面板时调用 */
 export function refreshPanel() {
   /*
-   * root 被页面摘掉（SPA 重渲染 / body 级 hydration）时要**重新挂载**。
-   *
-   * 早先只判 `if (!root) return`：root 存在但已不在文档里时，dock.renderDot() 会
-   * 静默 no-op（dock.js 对 null root 与缺失 .dot 都直接 return），2 秒轮询也一样 ——
-   * 于是悬浮窗在本次会话剩余时间里**完全消失**，而代理、钩子、定时器照常运行。
-   * 这与 document-start 那个崩溃是同一症状的另一条路径。
-   * mountPanel 已有 globalListenersBound 守卫，重挂不会叠加监听与定时器。
+   * root 可能被页面摘掉（SPA 重渲染）：此时 renderDot 会静默 no-op，
+   * 悬浮窗在会话剩余时间完全消失。globalListenersBound 保证重挂不叠加监听。
    */
   if ((!root || !root.isConnected) && !mountPanel()) return;
   dock.renderDot();

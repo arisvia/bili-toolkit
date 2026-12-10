@@ -164,9 +164,8 @@ export function activeAccount() {
  *   auto   自动挑了一个池内有大会员的号
  *   self   池里只有激活号，或没有任何号有会员 —— 只能用自己的
  *
- * 手动锁定**优先于自动**，这是刻意的（面板上「用它借用」也只对会员显示）。
- * 但锁定一个没权益的号时不能静默生效 —— 借用会毫无效果，而用户看不到任何解释。
- * 所以保留锁定，同时用 reason 把「锁定了一个没会员的号」如实说出来。
+ * 手动锁定优先于自动是刻意的。但锁定一个没权益的号时不能静默生效 ——
+ * 借用毫无效果而用户看不到解释，所以用 reason 把原因如实说出来。
  */
 export function resolveBorrow() {
   const p = pool();
@@ -297,11 +296,9 @@ export function markProbed(id, info) {
   const acc = p.accounts.find((a) => a.id === id);
   if (!acc) return false;
   /*
-   * 空值一律保留原值。probeIdentity 用 `json.data.uname || ''` / `String(mid ?? '')`
-   * 构造 info —— 缺字段时给的是**空串而非 undefined**，`??` 兜不住，会把池里
-   * 存好的 mid/uname 清成空。后果：overview() 的 isActive 匹配失效（「登录中」消失）、
-   * overviewAsync 的 activeId 回写不再触发、switchLoginTo 丢失 DedeUserID 来源。
-   * face 早就有 `if (info.face)` 守卫，这里补齐另外两个，判据保持一致。
+   * 空值一律保留原值：probeIdentity 缺字段时给的是**空串而非 undefined**，
+   * `??` 兜不住，会把池里存好的 mid/uname 清成空 —— isActive 匹配失效、
+   * activeId 回写不再触发、switchLoginTo 丢失 DedeUserID 来源。
    */
   if (info.mid !== undefined && info.mid !== null && String(info.mid) !== '') acc.mid = String(info.mid);
   if (info.uname !== undefined && info.uname !== null && String(info.uname) !== '')

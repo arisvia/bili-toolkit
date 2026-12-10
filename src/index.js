@@ -84,10 +84,7 @@ function boot() {
       else refreshPanel();
     });
   };
-  /**
-   * 借用链自愈：后台静默重探「失效 / 未探测 / 过期」的账号。
-   * 放在账号就绪之后调用，绝不阻塞起播 —— 探回来就自动恢复借用，探不回来也不影响当前播放。
-   */
+  /** 借用链自愈：后台静默重探「失效 / 未探测 / 过期」的账号，绝不阻塞起播 */
   const healAccounts = () => {
     try {
       autoReprobe()
@@ -135,16 +132,10 @@ function boot() {
     }, 250);
   }
 
-  /*
-   * mountPanel() 在 document-start 可能拿不到挂载点（body / documentElement 都还不存在），
-   * 这种情况必须**等 DOM 就绪后重试**，绝不能让异常冒出来打断 boot() 后半段 ——
-   * 菜单注册、跨标签页同步、进度恢复都要照常生效。
-   */
+  // document-start 时可能拿不到挂载点。绝不能让异常冒出来打断 boot() 后半段 ——
+  // 菜单注册、跨标签页同步、进度恢复都要照常生效。
   if (!mountPanel()) {
-    /*
-     * 轮询必须封顶：body 正常几十毫秒内就会出现，但万一它永远不出现
-     * （极端环境），0ms 无上限轮询会退化成永久忙等，把 CPU 占满。
-     */
+    // 轮询必须封顶：body 万一永远不出现，无上限轮询会退化成永久忙等
     const mountStarted = Date.now();
     const mountTimer = setInterval(() => {
       if (mountPanel() || Date.now() - mountStarted > 10000) clearInterval(mountTimer);

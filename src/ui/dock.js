@@ -153,22 +153,16 @@ export function createDockRenderer({ getRoot, getState, onToggleBorrow, onBorrow
     let vipBadge = dot.querySelector('.dot-vip-badge');
 
     /*
-     * 「有头像」与「有身份」必须分开判断。
-     *
-     * 旧写法是 `if (cur && cur.face)` —— 只在浏览器登录的号能在池里命中**且**它有头像时才显示，
-     * 其余一律走 else 删掉头像与会员徽标，dock 退化成 34×34 半透明圆里一个 15×15 的小点
-     * （浅色主题下 --bg 是 rgba(255,255,255,.56)，压在白底上几乎看不见）。
-     *
-     * 而 cur 为 undefined 恰恰发生在「浏览器登录的号不在池里 / 已登出」时 ——
-     * 这是用户最需要一个可见信号的状态，却正好渲染成最不可见的样子。
-     * nav 偶尔不返回 face 也会落到同一个 else 分支（accounts.js 只在 info.face 为真时写入）。
+     * 「有头像」与「有身份」必须分开判断：cur 为 undefined 恰恰发生在
+     * 「登录的号不在池里 / 已登出」时 —— 这是最需要可见信号的状态。
+     * 若合并成一个条件，它会渲染成半透明圆里一个小点（浅色主题下几乎看不见）。
      */
     if (cur) {
       dot.classList.add('has-avatar');
       if (cur.face) {
         if (!avatarImg) {
           avatarImg = el('img', 'dot-avatar');
-          // 与面板账号卡片一致：跨源头像被 referrer 拦掉时静默裂图，会让 dock 看起来又空了
+          // 与面板账号卡片一致：跨源头像被 referrer 拦掉时会静默裂图
           avatarImg.referrerPolicy = 'no-referrer';
           dot.insertBefore(avatarImg, dot.firstChild);
         }
@@ -176,7 +170,7 @@ export function createDockRenderer({ getRoot, getState, onToggleBorrow, onBorrow
         let initial = dot.querySelector('.dot-initial');
         if (initial) initial.remove();
       } else {
-        // 没有头像就退回首字母，绝不留一个空圆 —— 托盘与账号卡片都有这个兜底，dock 独缺
+        // 没有头像就退回首字母，绝不留一个空圆
         if (avatarImg) avatarImg.remove();
         avatarImg = null;
         let initial = dot.querySelector('.dot-initial');
