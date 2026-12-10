@@ -1168,6 +1168,133 @@ console.log('\n[27] 启动期静默自愈：失效 / 未探测 / 过期账号自
   check('全部健康时不发任何探测请求', res.probed === 0 && navCalls === 0, { res, navCalls });
 }
 
+console.log('\n[28] 手动锁定借用源时如实说明无权益（不静默失效）');
+{
+  const ctx = makeContext();
+  const api = await load('src/core/accounts.js', ctx);
+  const a = api.addAccount(A_COOKIE);
+  const b = api.addAccount(B_COOKIE);
+  api.markProbed(a.id, { mid: '111', uname: 'A', vipStatus: 1 });
+  api.markProbed(b.id, { mid: '222', uname: 'B', vipStatus: 0 });
+  api.setActiveId(a.id);
+
+  // 锁定非会员：保留锁定（这是刻意的优先级），但 reason 必须说出来
+  api.setBorrowId(b.id);
+  const r = api.resolveBorrow();
+  check('锁定非会员仍保留 manual 模式', r.mode === 'manual' && r.account.id === b.id, r);
+  check('锁定非会员时给出明确警告', r.reason.includes('不是大会员'), r.reason);
+
+  // 锁定失效账号：同样要说明
+  api.markInvalid(b.id, 'test');
+  const r2 = api.resolveBorrow();
+  check('锁定失效账号给出失效警告', r2.mode === 'manual' && r2.reason.includes('失效'), r2.reason);
+
+  // 锁定正常会员：无警告
+  api.setBorrowId(a.id);
+  const r3 = api.resolveBorrow();
+  check('锁定大会员时不带警告', r3.mode === 'manual' && r3.reason === '', r3.reason);
+}
+
+console.log('\n[29] activeId 与浏览器真实登录态自动对齐（双向同步）');
+{
+  // 池里记着 A，浏览器实际登录的是 B（也在池里）→ 应回写到 B
+  const ctx = makeContext(
+    seedPool(
+      [
+        acc('idA', A_COOKIE, { mid: '111', uname: 'A' }),
+        acc('idB', B_COOKIE, { mid: '222', uname: 'B', vipStatus: 1 })
+      ],
+      { activeId: 'idA' }
+    )
+  );
+  const navB = JSON.stringify({ code: 0, data: { mid: 222, uname: 'B', vipStatus: 1 } });
+  // isActive 以 document.cookie 的 DedeUserID 为准（它比 nav 更权威），夹具默认写死 111，
+  // 这里必须与「浏览器实际登录 B」保持一致，否则测的是夹具而不是产品逻辑。
+  ctx.document.cookie = 'DedeUserID=222; buvid3=x';
+  ctx.GM_xmlhttpRequest = (o) =>
+    setTimeout(() => o.onload({ status: 200, statusText: 'OK', responseText: navB, responseHeaders: '' }), 0);
+  const accApi = await load('src/core/accounts.js', ctx);
+  accApi.pool();
+  const swApi = await load('src/core/switcher.js', ctx);
+  swApi.invalidateBrowserWho();
+
+  const before = accApi.pool().activeId;
+  const o = await swApi.overviewAsync();
+  check('同步前 activeId 指向旧号', before === 'idA', before);
+  check('同步后 activeId 指向浏览器真实登录的号', accApi.pool().activeId === 'idB', accApi.pool().activeId);
+  check('界面标记该号为「登录中」', o.rows.find((r) => r.id === 'idB').isActive === true, o.rows);
+  check('回写后不再报 mismatch', o.browserMismatch === false, o.browserMismatch);
+  check('inPool 命中同步后的号', o.inPool === true && o.inPoolId === 'idB', o.inPoolId);
+}
+{
+  // 浏览器登录的号不在池里 → 绝不能清空 activeId（会让借用链消失并误报「账号池为空」）
+  const ctx = makeContext(
+    seedPool([acc('idA', A_COOKIE, { mid: '111', uname: 'A', vipStatus: 1 })], { activeId: 'idA' })
+  );
+  const navOut = JSON.stringify({ code: 0, data: { mid: 999, uname: '池外的号', vipStatus: 1 } });
+  ctx.GM_xmlhttpRequest = (o) =>
+    setTimeout(
+      () => o.onload({ status: 200, statusText: 'OK', responseText: navOut, responseHeaders: '' }),
+      0
+    );
+  const accApi = await load('src/core/accounts.js', ctx);
+  accApi.pool();
+  const swApi = await load('src/core/switcher.js', ctx);
+  swApi.invalidateBrowserWho();
+
+  const o = await swApi.overviewAsync();
+  check('池外登录时保留 activeId（不清空）', accApi.pool().activeId === 'idA', accApi.pool().activeId);
+  check('借用链不受影响（仍能借到会员号）', o.borrowId === 'idA', o.borrowId);
+  check('借用原因不误报「账号池为空」', !/为空/.test(o.borrowReason || ''), o.borrowReason);
+  check('如实报告 mismatch', o.browserMismatch === true, o.browserMismatch);
+  check('inPool 为 false', o.inPool === false, o.inPool);
+}
+{
+  // 浏览器未登录 → 不动 activeId（登出不该改动池子记录）
+  const ctx = makeContext(
+    seedPool([acc('idA', A_COOKIE, { mid: '111', uname: 'A', vipStatus: 1 })], { activeId: 'idA' })
+  );
+  const navLoggedOut = JSON.stringify({ code: -101, message: '账号未登录' });
+  ctx.GM_xmlhttpRequest = (o) =>
+    setTimeout(
+      () => o.onload({ status: 200, statusText: 'OK', responseText: navLoggedOut, responseHeaders: '' }),
+      0
+    );
+  const accApi = await load('src/core/accounts.js', ctx);
+  accApi.pool();
+  const swApi = await load('src/core/switcher.js', ctx);
+  swApi.invalidateBrowserWho();
+
+  await swApi.overviewAsync();
+  check('未登录时不动 activeId', accApi.pool().activeId === 'idA', accApi.pool().activeId);
+}
+{
+  // 已经一致时不得重复写存储（面板每次渲染都调 overviewAsync）
+  const ctx = makeContext(
+    seedPool([acc('idA', A_COOKIE, { mid: '111', uname: 'A', vipStatus: 1 })], { activeId: 'idA' })
+  );
+  const navSame = JSON.stringify({ code: 0, data: { mid: 111, uname: 'A', vipStatus: 1 } });
+  ctx.GM_xmlhttpRequest = (o) =>
+    setTimeout(
+      () => o.onload({ status: 200, statusText: 'OK', responseText: navSame, responseHeaders: '' }),
+      0
+    );
+  const accApi = await load('src/core/accounts.js', ctx);
+  accApi.pool();
+  const swApi = await load('src/core/switcher.js', ctx);
+  swApi.invalidateBrowserWho();
+
+  let writes = 0;
+  const origSet = ctx.GM_setValue;
+  ctx.GM_setValue = (k, v) => {
+    if (k === 'b.accounts') writes++;
+    return origSet(k, v);
+  };
+  await swApi.overviewAsync();
+  await swApi.overviewAsync();
+  check('已一致时不重复写存储', writes === 0, writes);
+}
+
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);
   process.exit(1);

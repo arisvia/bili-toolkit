@@ -481,7 +481,32 @@ export async function overviewAsync() {
     browserWhoCache = { at: Date.now(), who: await identifyBrowserAccount() };
   }
   const who = browserWhoCache.who;
-  const row = who.mid ? o.rows.find((r) => r.mid && r.mid === who.mid) : null;
+  let row = who.mid ? o.rows.find((r) => r.mid && r.mid === who.mid) : null;
+
+  /*
+   * activeId 与浏览器真实登录态对齐 —— 这是「双向同步」里缺失的那一半。
+   *
+   * 旧行为：activeId 只在 switchLoginTo() 与 addAccount() 里更新，用户在 B 站
+   * 官网自己换号登录后池子毫不知情，界面继续把旧号标成「登录中」。
+   * overviewAsync 算出了 browserMismatch 却只用于显示，从不回写。
+   *
+   * 现在：**只在浏览器登录的号能在池里命中时**回写 activeId。
+   *
+   * 刻意**不**在「登录的号不在池里」时清空 activeId：
+   *   · resolveBorrow() 依赖 activeId 决定借用链，清空会让借用源跟着消失，
+   *     并把原因误报成「账号池为空」（实测复现过）；
+   *   · 那种状态下 browserMismatch 已经如实告诉界面「标记不可信」，
+   *     而借用照常工作 —— 保留 activeId 才是无损的。
+   * 浏览器未登录时同样不动：登出不该改动池子记录。
+   *
+   * 只在真的不一致时才写存储：面板每次渲染都会调本函数，无条件写会变成高频 GM 写入。
+   */
+  if (who.mid && row && o.activeId !== row.id) {
+    setActiveId(row.id);
+    log.info(TEXT.startup.activeSynced, who.uname || who.mid, TEXT.startup.activeSyncedInPool);
+    // 回写后重新取一次视图，保证本次返回值与存储一致（界面与代理必须同源）
+    return overviewAsyncAfterSync(who, readBrowserCookie());
+  }
 
   // 能不能一键导入，取决于**此刻** document.cookie 里有没有 SESSDATA ——
   // 运行时探测而不是写死结论。不同浏览器 / 扩展 / 站点版本下都可能不同。
@@ -500,7 +525,25 @@ export async function overviewAsync() {
     canAutoImport: !!who.mid && !row && bc.hasSessdata,
     /** 读不到凭证 → 只能走 DevTools（界面必须如实说明，不能假装能自动导入） */
     needsManualCopy: !!who.mid && !row && !bc.hasSessdata,
-    /** 池里记录的当前身份与浏览器真实状态对不上 —— 常见于用户在别处改了登录 */
+    /** 池里记录的当前身份与浏览器真实状态对不上 —— 回写后这里恒为 false */
+    browserMismatch: !!who.mid && !!o.activeId && !row
+  });
+}
+
+/** 回写 activeId 之后重新组装视图（避免递归，且保证读到的是刚写完的值） */
+function overviewAsyncAfterSync(who, bc) {
+  const o = overview();
+  const row = who.mid ? o.rows.find((r) => r.mid && r.mid === who.mid) : null;
+  return Object.assign(o, {
+    browserMid: who.mid,
+    browserUname: who.uname,
+    browserFace: who.face || '',
+    browserVip: who.vipStatus === 1,
+    inPool: !!row,
+    inPoolId: row ? row.id : '',
+    inPoolBorrow: !!row && row.id === o.borrowId,
+    canAutoImport: !!who.mid && !row && bc.hasSessdata,
+    needsManualCopy: !!who.mid && !row && !bc.hasSessdata,
     browserMismatch: !!who.mid && !!o.activeId && !row
   });
 }

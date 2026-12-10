@@ -163,6 +163,10 @@ export const TEXT = {
     borrowNoMember: '池内没有大会员账号',
     borrowUnprobed: '会员状态未探测',
     borrowEmpty: '账号池为空',
+    borrowLockedNoVip: '已锁定的借用源不是大会员，借用不会有效果',
+    borrowLockedInvalid: '已锁定的借用源凭据已失效，请重探或恢复自动',
+    activeSynced: '已按浏览器实际登录同步当前身份：',
+    activeSyncedInPool: '（在池中）',
     states: {
       switching: '正在改写浏览器 Cookie…',
       switched: '已切换，页面即将刷新',

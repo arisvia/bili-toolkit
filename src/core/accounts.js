@@ -163,12 +163,20 @@ export function activeAccount() {
  *   manual 显式指定了借用来源
  *   auto   自动挑了一个池内有大会员的号
  *   self   池里只有激活号，或没有任何号有会员 —— 只能用自己的
+ *
+ * 手动锁定**优先于自动**，这是刻意的（面板上「用它借用」也只对会员显示）。
+ * 但锁定一个没权益的号时不能静默生效 —— 借用会毫无效果，而用户看不到任何解释。
+ * 所以保留锁定，同时用 reason 把「锁定了一个没会员的号」如实说出来。
  */
 export function resolveBorrow() {
   const p = pool();
   if (p.borrowId) {
     const acc = p.accounts.find((a) => a.id === p.borrowId);
-    if (acc) return { account: acc, mode: 'manual', reason: '' };
+    if (acc) {
+      if (acc.invalid) return { account: acc, mode: 'manual', reason: TEXT.pool.borrowLockedInvalid };
+      if (!hasVip(acc)) return { account: acc, mode: 'manual', reason: TEXT.pool.borrowLockedNoVip };
+      return { account: acc, mode: 'manual', reason: '' };
+    }
   }
 
   const active = p.accounts.find((a) => a.id === p.activeId);
