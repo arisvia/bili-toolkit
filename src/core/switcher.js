@@ -233,6 +233,9 @@ export function autoReprobe() {
   autoProbePromise = (async () => {
     let healed = 0;
     let failed = 0;
+    // 借用源在探测**之前**是谁：探测会改 vipStatus / invalid，
+    // 会员过期或失效标记被清都会让 resolveBorrow() 换一个号 —— 而换号必须清缓存。
+    const borrowBefore = borrowAccountId();
     for (let i = 0; i < targets.length; i++) {
       const before = targets[i];
       let ok = false;
@@ -254,7 +257,17 @@ export function autoReprobe() {
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
     }
-    if (healed > 0 || failed > 0) {
+    /*
+     * 必须按「借用源真的变了吗」来决定，而不是按 healed/failed 计数。
+     *
+     * 早先只在 healed > 0 || failed > 0 时调 afterSwitch()，漏掉了一类：
+     * 探测**成功**但会员掉了（vipStatus 1→0）—— healed 与 failed 都不加，
+     * 于是 resolveBorrow() 已经悄悄换了借用源，而缓存里还留着旧账号取回来的播放地址，
+     * 最多继续供出去一个 TTL。这正是代际号机制要防的「跨账号复用」，
+     * 但代际号只能拦住**写回**，清缓存没发生就拦不住**读取**。
+     */
+    const borrowAfter = borrowAccountId();
+    if (healed > 0 || failed > 0 || borrowAfter !== borrowBefore) {
       syncLegacyMirror();
       afterSwitch();
     }
@@ -502,7 +515,21 @@ export async function overviewAsync() {
    * 只在真的不一致时才写存储：面板每次渲染都会调本函数，无条件写会变成高频 GM 写入。
    */
   if (who.mid && row && o.activeId !== row.id) {
+    /*
+     * 回写 activeId 会改变 resolveBorrow() 的结果（自动借用源跟着激活号走），
+     * 而缓存里可能还留着**旧借用源**取回来的播放地址 —— 不清缓存就会把旧账号的流
+     * 继续供出去最多一个 TTL。其它所有改身份的地方（switchLoginTo / addAccount /
+     * useAsBorrowSource）都走 afterSwitch()，这里不能例外。
+     *
+     * 只在借用源**真的变了**时才清：仅仅同步标记不该让正在播放的视频重新取流。
+     */
+    const borrowBefore = o.borrowId;
     setActiveId(row.id);
+    const borrowAfter = overview().borrowId;
+    if (borrowAfter !== borrowBefore) {
+      resetCache();
+      pushConfig(liveConfig());
+    }
     log.info(TEXT.startup.activeSynced, who.uname || who.mid, TEXT.startup.activeSyncedInPool);
     // 回写后重新取一次视图，保证本次返回值与存储一致（界面与代理必须同源）
     return overviewAsyncAfterSync(who, readBrowserCookie());

@@ -1380,8 +1380,144 @@ console.log('\n[14] -10403 必须经 nav 复核才允许标失效（防止正常
   const saved = ctx.GM_getValue('b.accounts');
   check('nav 复核网络失败 → 不标失效', saved.accounts[0].invalid === false, saved.accounts[0]);
 }
+{
+  // 场景 E：nav 返回**非成功信封**（风控页 / -412 限流 / -400）→ 绝不标失效。
+  // 早先把「JSON 层错误」当成死亡判决：一次限流就能把健康的年度大会员打死，
+  // 而失效标记不会自愈。判据必须只有「nav 明确说没登录」才算死。
+  const envelopes = [
+    ['-412 限流', JSON.stringify({ code: -412, message: '请求过于频繁' })],
+    ['-400 参数错误', JSON.stringify({ code: -400, message: '请求错误' })],
+    ['HTML 风控页（非 JSON）', '<html><body>risk control</body></html>'],
+    ['code=0 但无 data', JSON.stringify({ code: 0 })]
+  ];
+  for (const [name, navText] of envelopes) {
+    calls.length = 0;
+    replies.clear();
+    const ctx = makeContext();
+    ctx.GM_setValue('b.accounts', {
+      v: 1,
+      activeId: 'vip-1',
+      borrowId: '',
+      accounts: [
+        {
+          id: 'vip-1',
+          cookie: B_COOKIE,
+          mid: '999',
+          uname: 'VIP1',
+          vipStatus: 1,
+          vipType: 2,
+          invalid: false,
+          checkedAt: Date.now()
+        }
+      ]
+    });
+    replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+      text: JSON.stringify({ code: -10403, message: '大会员专享' })
+    }));
+    replies.set('https://api.bilibili.com/x/web-interface/nav', () => ({ text: navText }));
+    const api = await loadProxyModule(ctx);
+    await api.handleRequest({
+      url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1&cid=1&qn=32',
+      method: 'GET'
+    });
+    const saved = ctx.GM_getValue('b.accounts');
+    check(
+      `nav 返回「${name}」→ 不标失效（复核没做成 ≠ 账号死了）`,
+      saved.accounts[0].invalid === false && saved.accounts[0].vipStatus === 1,
+      saved.accounts[0]
+    );
+  }
+}
+{
+  // 场景 F：nav 成功但返回的 mid **不是**被复核的账号 → Cookie 没送出去，
+  // 此时 vipStatus 属于浏览器那个号，绝不能拿来判 B 的死活。
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'vip-1',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'vip-1',
+        cookie: B_COOKIE,
+        mid: '999',
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({ code: -10403, message: '大会员专享' })
+  }));
+  // nav 回的是浏览器那个非会员号（mid=111），vipStatus=0 —— 若采信就会误杀 VIP1
+  replies.set('https://api.bilibili.com/x/web-interface/nav', () => ({
+    text: JSON.stringify({
+      code: 0,
+      data: { mid: 111, uname: 'A', vipStatus: 0, vipType: 0 }
+    })
+  }));
+  const api = await loadProxyModule(ctx);
+  await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1&cid=1&qn=32',
+    method: 'GET'
+  });
+  const saved = ctx.GM_getValue('b.accounts');
+  check(
+    'nav 返回别的 mid（Cookie 未送达）→ 不标失效',
+    saved.accounts[0].invalid === false && saved.accounts[0].vipStatus === 1,
+    saved.accounts[0]
+  );
+}
+{
+  // 场景 G：nav 确认是**该账号**且会员真的掉了 → 仍必须标失效（不能只防误杀而漏判）
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'vip-1',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'vip-1',
+        cookie: B_COOKIE,
+        mid: '999',
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({ code: -10403, message: '大会员专享' })
+  }));
+  replies.set('https://api.bilibili.com/x/web-interface/nav', () => ({
+    text: JSON.stringify({
+      code: 0,
+      data: { mid: 999, uname: 'VIP1', vipStatus: 0, vipType: 0 }
+    })
+  }));
+  const api = await loadProxyModule(ctx);
+  await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1&cid=1&qn=32',
+    method: 'GET'
+  });
+  const saved = ctx.GM_getValue('b.accounts');
+  check(
+    'nav 确认是该账号且会员已掉 → 正确标失效（不能只防误杀而漏判）',
+    saved.accounts[0].invalid === true,
+    saved.accounts[0]
+  );
+}
 
-console.log('\n[15] cacheKey：跨端点同集共享、番剧按 ep_id、UGC 缺 cid 拒绝、drm 不参与');
+console.log('\n[15] cacheKey：端点隔离、番剧按 ep_id、UGC 缺 cid 拒绝、drm 不参与');
 {
   calls.length = 0;
   replies.clear();
@@ -1391,34 +1527,47 @@ console.log('\n[15] cacheKey：跨端点同集共享、番剧按 ep_id、UGC 缺
 
   const ogv = { id: 'ogv-playview-get', kind: 'ogv' };
   const pgc = { id: 'pgc-playurl-v2', kind: 'video' };
+  const pgcPost = { id: 'pgc-playurl-v2-post', kind: 'ogv' };
+  const pugv = { id: 'pugv-playurl', kind: 'video' };
 
+  /*
+   * 预热与播放器现在打**同一个端点**（f73acee 起 prefetch 改打
+   * /pgc/player/web/v2/playurl），所以预热命中靠的是「同端点 + 同 ep_id」，
+   * 不再靠跨端点共享键。键里必须带 ep.id —— 否则 pgc / ogv / pugv 四个端点
+   * 会全部映射到同一个 `ep=<id>`，coalesce 把一个端点的响应体喂给另一个端点，
+   * 而它们的响应形状并不相同（data.playurl vs result.video_info）。
+   */
   const kPrefetch = api.cacheKey(
-    ogv,
-    'https://api.bilibili.com/ogv/player/playview?biz_type=ogv&scene=normal&ep_id=1391852&cid=31681349833',
-    ''
-  );
-  const kPlayer = api.cacheKey(
     pgc,
-    'https://api.bilibili.com/pgc/player/web/v2/playurl?qn=0&ep_id=1391852&cid=31681349833&drm_tech_type=2&session=abc',
+    'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=1391852&cid=31681349833&qn=0&fnver=0&fnval=4048&fourk=1',
     ''
   );
-  check('番剧预热端点与播放器端点命中同一缓存键', kPrefetch === kPlayer && !!kPrefetch, {
-    kPrefetch,
-    kPlayer
-  });
-
   // 播放器真实请求形状：**只有 ep_id，没有 cid**（实测）。番剧必须照样成键，
-  // 否则预热永远撞不上 —— 这正是要修的 bug。
+  // 否则预热永远撞不上 —— 这正是 f73acee 要修的 bug。
   const kPlayerNoCid = api.cacheKey(
     pgc,
     'https://api.bilibili.com/pgc/player/web/v2/playurl?qn=0&fnval=4048&fourk=1&gaia_source=&from_client=BROWSER&is_main_page=true&need_fragment=true&ep_id=1391852&session=abc&voice_balance=1&drm_tech_type=2',
     ''
   );
   check('番剧缺 cid（播放器真实形状）仍生成缓存键', typeof kPlayerNoCid === 'string', kPlayerNoCid);
-  check('预热（带 cid）与播放器（不带 cid）命中同一键', kPrefetch === kPlayerNoCid, {
+  check('预热（带 cid）与播放器（不带 cid）命中同一键', kPrefetch === kPlayerNoCid && !!kPrefetch, {
     kPrefetch,
     kPlayerNoCid
   });
+
+  // 不同端点必须隔离：同集同 ep_id 也绝不能共享键
+  const sameEpUrl = 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=1391852&qn=0';
+  const kPgc = api.cacheKey(pgc, sameEpUrl, '');
+  const kPgcPost = api.cacheKey(pgcPost, sameEpUrl, '');
+  const kOgv = api.cacheKey(ogv, 'https://api.bilibili.com/ogv/player/playview?ep_id=1391852&qn=0', '');
+  const kPugv = api.cacheKey(pugv, 'https://api.bilibili.com/pugv/player/web/playurl?ep_id=1391852&qn=0', '');
+  const all = [kPgc, kPgcPost, kOgv, kPugv];
+  check(
+    '四个端点同集不共享缓存键（防跨端点串响应体）',
+    all.every((k) => typeof k === 'string') && new Set(all).size === 4,
+    { kPgc, kPgcPost, kOgv, kPugv }
+  );
+  check('同 path 的 GET 与 POST 不共享键（body 为空时也隔离）', kPgc !== kPgcPost, { kPgc, kPgcPost });
 
   // UGC 没有 ep_id，同一 bvid 下多个分P 只能靠 cid 区分 → 缺 cid 必须拒绝
   const kUgcNoCid = api.cacheKey(

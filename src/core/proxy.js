@@ -13,7 +13,7 @@ import { httpRequest, parseJsonSafe } from './transport.js';
 import { ensureMixinKey, getEffectiveCookie, hasCookie, getBCsrf, resolveStrategy } from './session.js';
 import { borrowAccountId, markInvalid, byId } from './accounts.js';
 import { signUrl, hasWbiSignature } from './wbi.js';
-import { patchJsonText, scoreCdnUrl, extractVipFromNav } from './patch.js';
+import { patchJsonText, scoreCdnUrl, extractVipFromNav, extractMidFromNav } from './patch.js';
 import { cacheGet, cacheSet, cacheClear, cacheGeneration, coalesce, cacheInfo } from './cache.js';
 import { log, stats, setCurrentMedia } from './log.js';
 import { recordMediaStreams } from './stream-export.js';
@@ -336,18 +336,22 @@ async function sendWithB(method, url, headers, body) {
  * 屏蔽掉 gaia_source / session / w_rid / wts / is_qn_trial 等页面动态参数，
  * 让首屏 prefetch 预热结果能被播放器的真实请求真正命中。
  *
- * 三条实测结论决定了这个形状（缺一不可）：
- *   1. **键里不能带端点 id。** 番剧预热打的是 `/ogv/player/playview`，播放器起播打的却是
- *      `/pgc/player/web/v2/playurl` —— 两个端点返回的是同一集的同一份流（实测 max/音频一致），
- *      但只要键前缀不同就永远撞不上，预热等于白跑。所以这里按「业务主键 + 借用范围」归一。
+ * 四条实测结论决定了这个形状（缺一不可）：
+ *   1. **键里必须带端点 id。** 曾为了「让预热撞上」把 ep.id 去掉，结果 4 个端点
+ *      （pgc-playurl-v2 / pgc-playurl-v2-post / ogv-playview-get / pugv-playurl）
+ *      全部映射到同一个 `ep=<id>` —— coalesce 会把一个端点的响应体喂给另一个端点，
+ *      而它们的响应形状并不相同（`data.playurl` vs `result.video_info`），
+ *      播放器侧静默坏掉。同一 path 的 GET 与 POST 在 body 为空时也会撞。
+ *      去掉 ep.id 的原始理由（预热打 playview、播放器打 playurl、前缀不同撞不上）
+ *      **已经不成立**：f73acee 起预热打的就是播放器同一个端点 `/pgc/player/web/v2/playurl`。
  *   2. **drm_tech_type 不参与响应内容。** 实测 drm=none/1/2 三种取值下 q / max / 流数量完全一致，
  *      只有音频数组顺序不同 —— 而顺序我们本来就会按偏好重排。留着它只会让同一集多打几次。
  *   3. **判据按端点类型分开。** 播放器的番剧请求**只带 ep_id、不带 cid**
  *      （实测：`.../pgc/player/web/v2/playurl?…&ep_id=1231560&drm_tech_type=2`），
- *      而 ep_id 本身就唯一标识一集（同一集内的多个 cid 是同一集的不同清晰度，
- *      缓存键一致反而能提高命中率），所以番剧有 ep_id 即可成键。
+ *      所以番剧有 ep_id 即可成键。
  *      UGC 则不同：同一 bvid 下有多个分P，**只有 cid 能区分**，缺 cid 必须拒绝缓存。
- *      早先这里一刀切要求 cid，结果番剧预热永远撞不上 —— 正是要修的那个 bug。
+ *   4. **season_id 刻意不用**：它标识整季而非单集，同一季下不同集只带 season_id 时
+ *      会得到同一个键 → 跨集串流。这类请求返回 null（不读不写不去重）。
  */
 export function cacheKey(ep, url, body) {
   let identity = '';
@@ -395,7 +399,7 @@ export function cacheKey(ep, url, body) {
     (store.isPatchUi() ? '1' : '0');
   // 借用范围必须进键：同一集在「仅番剧」与「全部」下走的是不同链路（后者才代理）。
   const scopeKey = ep.kind === 'live' ? 'live' : store.getBorrowScope();
-  return `${identity}|${scopeKey}|${cfgKey}|${body ? body.length + ':' + body.slice(0, 64) : ''}`;
+  return `${ep.id}|${identity}|${scopeKey}|${cfgKey}|${body ? body.length + ':' + body.slice(0, 64) : ''}`;
 }
 
 /**
@@ -425,9 +429,21 @@ function isContentRestrictionByMessage(message) {
 
 /**
  * 用 nav 复核借用源账号本身是否还健康。
+ *
+ * 判据必须**保守**：标失效是不可自愈的（只能手动重探），而复核本身可能因为
+ * 与账号健康无关的原因失败。三条硬规则：
+ *   1. nav 请求本身失败（网络/超时）→ 绝不标失效。
+ *   2. nav 返回的不是成功信封（风控页 / HTML / -412 限流 / -400 等）→ **绝不**标失效。
+ *      这些是「复核没做成」，不是「账号死了」。早先把 JSON 层错误当成死亡判决，
+ *      一次限流就能把健康的年度大会员打死。
+ *   3. nav 成功但返回的 mid **不是**被复核的账号 → Cookie 没送出去（管理器不支持指定
+ *      Cookie、或 strategy 不对），此时读到的 vipStatus 属于**浏览器那个号**，
+ *      不能拿来判断 B。必须重新用别的方式复核，而不是直接采信。
+ *
+ * 只有「nav 明确说该账号没登录（isLogin=false 或 code=-101）」或「确认是该账号且会员掉了」
+ * 才允许标失效。
+ *
  * @returns {Promise<{alive:boolean, vip:boolean, reason:string}>}
- *   alive=false 才是真的该标失效（服务端说没登录）
- *   vip=false   是会员掉了（可能是刚过期），同样该标
  */
 async function verifyBorrowAccount(accountId) {
   try {
@@ -442,11 +458,25 @@ async function verifyBorrowAccount(accountId) {
       strategyIdx: Math.max(0, store.getStrategy())
     });
     if (!res.ok) return { alive: true, vip: true, reason: 'nav-unreachable' };
+
     const json = parseJsonSafe(res.text);
-    if (!json || json.code !== 0 || !json.data) {
-      // nav 自己都说没登录 → 凭据确实失效
-      return { alive: false, vip: false, reason: `nav code=${json ? json.code : 'null'}` };
+    if (!json) return { alive: true, vip: true, reason: 'nav-not-json（风控页/HTML），不判死' };
+    // 只有 -101「账号未登录」是明确的死亡判决；其它业务码都是「复核没做成」
+    if (json.code === -101) return { alive: false, vip: false, reason: 'nav code=-101 未登录' };
+    if (json.code !== 0 || !json.data) {
+      return { alive: true, vip: true, reason: `nav code=${json.code}（非成功信封），不判死` };
     }
+
+    // 身份核对：nav 必须回的是**这个**账号，否则 Cookie 根本没送出去
+    const who = extractMidFromNav(res.text);
+    if (who.mid && acc.mid && String(who.mid) !== String(acc.mid)) {
+      return {
+        alive: true,
+        vip: true,
+        reason: `nav 返回 mid=${who.mid} ≠ 账号 mid=${acc.mid}（Cookie 未送达），不判死`
+      };
+    }
+
     const vip = extractVipFromNav(res.text);
     return {
       alive: true,
