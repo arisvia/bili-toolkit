@@ -709,6 +709,18 @@ console.log('\n[12] 多大会员账号池自动故障切换重试');
       })
     };
   });
+  // -101 现在也要经 nav 复核（防误杀）：VIP1 的 nav 必须确认未登录，才允许标失效
+  replies.set('https://api.bilibili.com/x/web-interface/nav', (rec) => {
+    if (rec.cookie && rec.cookie.includes('b-secret')) {
+      return { text: JSON.stringify({ code: -101, message: '账号未登录' }) };
+    }
+    return {
+      text: JSON.stringify({
+        code: 0,
+        data: { mid: 888, uname: 'VIP2', vipStatus: 1, vipType: 2 }
+      })
+    };
+  });
   const api = await loadProxyModule(ctx);
   const r = await api.handleRequest({
     url: 'https://api.bilibili.com/ogv/player/playview?ep_id=55&cid=66',
@@ -1611,6 +1623,111 @@ console.log('\n[15] cacheKey：端点隔离、番剧按 ep_id、UGC 缺 cid 拒�
     ''
   );
   check('直播按 room_id 正常生成缓存键', typeof kLive === 'string' && kLive.includes('room=123'), kLive);
+}
+
+console.log('\n[16] -101 也必须经 nav 复核；探测结果不能清空已存的 mid/uname');
+{
+  // 场景 A：playurl 回 -101，但 nav 复核说账号完全正常 → 不标失效。
+  // 浏览器没登录 + 管理器送不出指定 Cookie 时，每个代理请求都匿名发出、服务端回 -101，
+  // 早先会直接把健康的年度大会员打死，而失效标记不会自愈。
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'vip-1',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'vip-1',
+        cookie: B_COOKIE,
+        mid: '999',
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({ code: -101, message: '账号未登录' })
+  }));
+  replies.set('https://api.bilibili.com/x/web-interface/nav', () => ({
+    text: JSON.stringify({
+      code: 0,
+      data: { mid: 999, uname: 'VIP1', vipStatus: 1, vipType: 2 }
+    })
+  }));
+  const api = await loadProxyModule(ctx);
+  await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1&cid=1&qn=32',
+    method: 'GET'
+  });
+  const saved = ctx.GM_getValue('b.accounts');
+  check(
+    '-101 但 nav 复核账号正常 → 不标失效',
+    saved.accounts[0].invalid === false && saved.accounts[0].vipStatus === 1,
+    saved.accounts[0]
+  );
+}
+{
+  // 场景 B：-101 且 nav 也确认未登录 → 仍必须标失效（不能只防误杀而漏判）
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'vip-1',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'vip-1',
+        cookie: B_COOKIE,
+        mid: '999',
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({ code: -101, message: '账号未登录' })
+  }));
+  replies.set('https://api.bilibili.com/x/web-interface/nav', () => ({
+    text: JSON.stringify({ code: -101, message: '账号未登录' })
+  }));
+  const api = await loadProxyModule(ctx);
+  await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1&cid=1&qn=32',
+    method: 'GET'
+  });
+  const saved = ctx.GM_getValue('b.accounts');
+  check('-101 且 nav 确认未登录 → 正确标失效', saved.accounts[0].invalid === true, saved.accounts[0]);
+}
+{
+  // 场景 C：markProbed 收到空 mid / uname 时必须保留原值。
+  // probeIdentity 用 `json.data.uname || ''` / `String(mid ?? '')` 构造 info，
+  // 缺字段时给的是空串而非 undefined，`??` 兜不住 → 池里存好的 mid 被清空，
+  // 「登录中」标记消失、activeId 回写不再触发。
+  const ctx = makeContext();
+  const api = await loadPlainModule(ctx, 'src/core/accounts.js');
+  const added = api.addAccount(B_COOKIE, { mid: '999', uname: 'VIP1' });
+  api.markProbed(added.id, { mid: '999', uname: 'VIP1', vipStatus: 1 });
+  api.markProbed(added.id, { mid: '', uname: '', vipStatus: 1 });
+  const acc = api.byId(added.id);
+  check('markProbed 收到空 mid/uname 时保留原值', acc.mid === '999' && acc.uname === 'VIP1', {
+    mid: acc.mid,
+    uname: acc.uname
+  });
+  api.markProbed(added.id, { mid: '777', uname: 'NEW', vipStatus: 1 });
+  const acc2 = api.byId(added.id);
+  check('markProbed 收到非空值时正常更新', acc2.mid === '777' && acc2.uname === 'NEW', {
+    mid: acc2.mid,
+    uname: acc2.uname
+  });
 }
 
 console.log('');

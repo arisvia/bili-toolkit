@@ -296,8 +296,16 @@ export function markProbed(id, info) {
   const p = pool();
   const acc = p.accounts.find((a) => a.id === id);
   if (!acc) return false;
-  acc.mid = String(info.mid ?? acc.mid);
-  acc.uname = String(info.uname ?? acc.uname);
+  /*
+   * 空值一律保留原值。probeIdentity 用 `json.data.uname || ''` / `String(mid ?? '')`
+   * 构造 info —— 缺字段时给的是**空串而非 undefined**，`??` 兜不住，会把池里
+   * 存好的 mid/uname 清成空。后果：overview() 的 isActive 匹配失效（「登录中」消失）、
+   * overviewAsync 的 activeId 回写不再触发、switchLoginTo 丢失 DedeUserID 来源。
+   * face 早就有 `if (info.face)` 守卫，这里补齐另外两个，判据保持一致。
+   */
+  if (info.mid !== undefined && info.mid !== null && String(info.mid) !== '') acc.mid = String(info.mid);
+  if (info.uname !== undefined && info.uname !== null && String(info.uname) !== '')
+    acc.uname = String(info.uname);
   if (info.face) acc.face = String(info.face);
   acc.vipStatus = Number(info.vipStatus) === 1 ? 1 : 0;
   acc.vipType = Number(info.vipType) || 0;

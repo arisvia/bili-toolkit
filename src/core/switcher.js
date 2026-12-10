@@ -225,8 +225,13 @@ export function autoReprobe() {
 
   const targets = list().filter((a) => a && a.cookie && (a.invalid || needsProbe(a)));
   if (!targets.length) {
-    autoProbePromise = Promise.resolve({ probed: 0, healed: 0, failed: 0 });
-    return autoProbePromise;
+    /*
+     * 空列表**不能锁死闸门**。document-start 时 GM 存储可能只送来旧版 b.cookie
+     * 而 b.accounts 还没到 —— hasCookie() 已为真、list() 却是空的，于是这里记下
+     * 「跑过了」，等 b.accounts 真的到达时就再也不会自愈，而 store.onChange 也不会
+     * 重新触发本函数。返回未缓存的 promise，让下次调用还能再判断一次。
+     */
+    return Promise.resolve({ probed: 0, healed: 0, failed: 0 });
   }
 
   log.info(TEXT.startup.autoProbeBegin.replace('{n}', String(targets.length)));

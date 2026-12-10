@@ -14,56 +14,67 @@ export function createPrefetcher(getState, post) {
 
   function fire(url) {
     if (url === lastPrefetchKey) return;
-    lastPrefetchKey = url;
-    post({ type: 'prefetch', token: getState().token, url, method: 'GET', headers: {} });
+    // 先发再记：post() 抛错时不能把这个 URL 永久拉黑（早先是先记后发）。
+    // 整个函数不许把异常抛出去 —— 它会被站点自己的 history.pushState 调用栈接住，
+    // 一次预热失败就能让 SPA 路由切换整个抛错。
+    try {
+      post({ type: 'prefetch', token: getState().token, url, method: 'GET', headers: {} });
+      lastPrefetchKey = url;
+    } catch (e) {
+      /* 预热失败不影响页面 */
+    }
   }
 
   function tryPrefetch() {
-    const st = getState();
-    if (!st.doPrefetch) return;
-    const path = location.pathname;
+    try {
+      const st = getState();
+      if (!st.doPrefetch) return;
+      const path = location.pathname;
 
-    if (path.indexOf('/video/') === 0) {
-      const s = window.__INITIAL_STATE__;
-      const vd = s && s.videoData;
-      if (!vd || !vd.bvid || !vd.cid) return;
-      fire(
-        'https://api.bilibili.com/x/player/wbi/playurl?bvid=' +
-          encodeURIComponent(vd.bvid) +
-          '&cid=' +
-          encodeURIComponent(vd.cid) +
-          '&fnver=0&fnval=4048&fourk=1'
-      );
-      return;
-    }
-
-    if (path.indexOf('/bangumi/play/') === 0) {
-      let epId = '';
-      let cid = '';
-      try {
-        const s2 = window.__INITIAL_STATE__;
-        const vi = s2 && (s2.videoInfo || s2.epInfo || null);
-        epId = (vi && vi.ep_id) || '';
-        cid = (vi && vi.cid) || '';
-        if (!epId || !cid) {
-          const h = window.__PLAYURL_HYDRATE_DATA__;
-          const arc = h && h.result && h.result.arc;
-          const m = path.match(/^\/bangumi\/play\/ep(\d+)/);
-          if (!epId && m) epId = m[1];
-          if (!cid && arc) cid = arc.cid;
-        }
-      } catch (e) {
+      if (path.indexOf('/video/') === 0) {
+        const s = window.__INITIAL_STATE__;
+        const vd = s && s.videoData;
+        if (!vd || !vd.bvid || !vd.cid) return;
+        fire(
+          'https://api.bilibili.com/x/player/wbi/playurl?bvid=' +
+            encodeURIComponent(vd.bvid) +
+            '&cid=' +
+            encodeURIComponent(vd.cid) +
+            '&fnver=0&fnval=4048&fourk=1'
+        );
         return;
       }
-      if (!epId) return;
-      // 预热播放器实际使用的端点，缓存键才可能与真实请求一致（见文件头结论 1）。
-      // cid 尽量带上：缓存键靠它区分同一集的多次请求，缺了会退化成只用 ep_id。
-      fire(
-        'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=' +
-          encodeURIComponent(epId) +
-          (cid ? '&cid=' + encodeURIComponent(cid) : '') +
-          '&qn=0&fnver=0&fnval=4048&fourk=1'
-      );
+
+      if (path.indexOf('/bangumi/play/') === 0) {
+        let epId = '';
+        let cid = '';
+        try {
+          const s2 = window.__INITIAL_STATE__;
+          const vi = s2 && (s2.videoInfo || s2.epInfo || null);
+          epId = (vi && vi.ep_id) || '';
+          cid = (vi && vi.cid) || '';
+          if (!epId || !cid) {
+            const h = window.__PLAYURL_HYDRATE_DATA__;
+            const arc = h && h.result && h.result.arc;
+            const m = path.match(/^\/bangumi\/play\/ep(\d+)/);
+            if (!epId && m) epId = m[1];
+            if (!cid && arc) cid = arc.cid;
+          }
+        } catch (e) {
+          return;
+        }
+        if (!epId) return;
+        // 预热播放器实际使用的端点（见文件头结论 1）。
+        // cid 带上只是为了让请求更像真实流量 —— 缓存键按 ep_id 成键，不依赖它。
+        fire(
+          'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=' +
+            encodeURIComponent(epId) +
+            (cid ? '&cid=' + encodeURIComponent(cid) : '') +
+            '&qn=0&fnver=0&fnval=4048&fourk=1'
+        );
+      }
+    } catch (e) {
+      /* 页面状态读取失败（teardown 后的 getter/Proxy）不应影响站点自身逻辑 */
     }
   }
 
@@ -72,16 +83,23 @@ export function createPrefetcher(getState, post) {
     // 代价极低 —— 命中 lastPrefetchKey 就直接 return，不发消息。
     setInterval(tryPrefetch, 1200);
 
-    ['pushState', 'replaceState'].forEach((name) => {
-      const orig = history[name];
-      if (typeof orig !== 'function') return;
-      history[name] = function () {
+    /*
+     * 只包 pushState，不包 replaceState。
+     *
+     * 播放器在切画质、更新进度、改筛选条件时都会调 replaceState，而且可能高频触发。
+     * 早先两者都清空 lastPrefetchKey，于是每次 replaceState 都重新发一次预热请求；
+     * 缓存键为 null（UGC 缺 cid）或 ttl=0 时，这就是**无上限的真实网络请求**。
+     * 真正需要重新预热的是换集/换视频 —— 那由 pushState 与 1200ms 轮询覆盖。
+     */
+    const origPush = history.pushState;
+    if (typeof origPush === 'function') {
+      history.pushState = function () {
         lastPrefetchKey = '';
-        const r = orig.apply(this, arguments);
+        const r = origPush.apply(this, arguments);
         tryPrefetch();
         return r;
       };
-    });
+    }
     window.addEventListener('popstate', () => {
       lastPrefetchKey = '';
       tryPrefetch();

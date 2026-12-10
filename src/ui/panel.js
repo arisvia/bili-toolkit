@@ -58,6 +58,8 @@ let open = false;
 let tickTimer = null;
 let activeTab = 'play';
 let needsReload = false;
+/** 全局监听与定时器只装一次：root 被页面摘掉后重新挂载时不能重复叠加 */
+let globalListenersBound = false;
 
 /** 账号池重绘与头部同步回调 */
 let rerenderPool = null;
@@ -1444,29 +1446,34 @@ export function mountPanel() {
     wrap.addEventListener('mouseenter', () => dock.renderDockTray());
   }
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && open) {
-      toggle(false);
-      return;
-    }
-    if (
-      e.altKey &&
-      e.shiftKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      String(e.key || '').toLowerCase() === 'b' &&
-      !isEditableTarget(e.target)
-    ) {
-      e.preventDefault();
-      toggle();
-    }
-  });
-  document.addEventListener('DOMContentLoaded', () => dock.renderDot());
+  if (!globalListenersBound) {
+    globalListenersBound = true;
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && open) {
+        toggle(false);
+        return;
+      }
+      if (
+        e.altKey &&
+        e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        String(e.key || '').toLowerCase() === 'b' &&
+        !isEditableTarget(e.target)
+      ) {
+        e.preventDefault();
+        toggle();
+      }
+    });
+    document.addEventListener('DOMContentLoaded', () => dock.renderDot());
+    // 2 秒刷新一次徽标。root 被摘掉后重挂会再进本函数，所以必须只装一次，
+    // 否则长会话里每重挂一次就多一个永久 interval 与一个 keydown 监听。
+    setInterval(() => dock.renderDot(), 2000);
+  }
   overviewAsync()
     .then(() => dock.renderDot())
     .catch(() => {});
   dock.renderDot();
-  setInterval(() => dock.renderDot(), 2000);
   return true;
 }
 

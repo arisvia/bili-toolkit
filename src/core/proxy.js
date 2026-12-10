@@ -494,21 +494,25 @@ async function verifyBorrowAccount(accountId) {
  * @returns {Promise<boolean>} true = 确认账号失效，可以 markInvalid
  */
 async function shouldMarkAccountInvalid(code, message, accountId) {
-  // -101「账号未登录」是账号级结论，不需要复核。
-  if (code === -101) return true;
-  if (code !== -10403) return false;
-
-  if (isContentRestrictionByMessage(message)) {
+  /*
+   * -101「账号未登录」曾经直接标失效，但它是**最可能误杀**的一个码：
+   * 浏览器自己没登录、且脚本管理器送不出指定 Cookie 时（老版本 Violentmonkey /
+   * Greasemonkey —— STRATEGIES 存在的理由），每个代理请求都是匿名发出，
+   * 服务端回 -101，于是一个完全健康的年度大会员被标失效且不会自愈。
+   * 这与 -10403 是同一类误杀，必须同样经 nav 复核。
+   */
+  if (code !== -101 && code !== -10403) return false;
+  if (code === -10403 && isContentRestrictionByMessage(message)) {
     log.info(`-10403 文案指向内容限制，不复核账号：${String(message).slice(0, 40)}`);
     return false;
   }
 
   const v = await verifyBorrowAccount(accountId);
   if (!v.alive || !v.vip) {
-    log.warn(`-10403 经 nav 复核确认账号失效（${v.reason}），标记为失效`);
+    log.warn(`${code} 经 nav 复核确认账号失效（${v.reason}），标记为失效`);
     return true;
   }
-  log.info(`-10403 经 nav 复核账号正常（${v.reason}），判定为本集内容限制，不标失效`);
+  log.info(`${code} 经 nav 复核账号正常（${v.reason}），不标失效`);
   return false;
 }
 
