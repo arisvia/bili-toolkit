@@ -573,6 +573,26 @@ console.log('\n[14] 加密备份导出与解密往返');
   check('错误口令明确拒绝解密', wrongPwdFailed);
 }
 
+console.log('\n[14] 面板必须把「锁定借用源无权益」的警告渲染出来');
+{
+  // resolveBorrow 用 reason 带回原因，但若面板不渲染，用户仍然只看到「画质没变」。
+  const panel = fs.readFileSync(path.join(ROOT, 'src/ui/panel.js'), 'utf8');
+  const text = fs.readFileSync(path.join(ROOT, 'src/core/text.js'), 'utf8');
+  const accounts = fs.readFileSync(path.join(ROOT, 'src/core/accounts.js'), 'utf8');
+
+  check(
+    'resolveBorrow 的 manual 分支带出无权益原因',
+    /borrowLockedNoVip/.test(accounts) && /borrowLockedInvalid/.test(accounts)
+  );
+  check('文案已收进 text.js', /borrowLockedNoVip/.test(text) && /borrowLockedInvalid/.test(text));
+  check(
+    '面板在 manual 模式下渲染 borrowReason',
+    /borrowMode === 'manual' && o\.borrowReason/.test(panel),
+    'panel.js 必须读 o.borrowReason'
+  );
+  check('警告用 warn 样式（不是普通提示）', /banner warn[\s\S]{0,80}borrowReason/.test(panel));
+}
+
 console.log('');
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);

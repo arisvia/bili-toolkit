@@ -668,6 +668,12 @@ function buildPanel(panel) {
       const tip = el('div', 'banner warn', '📌 ' + TEXT.pool.manualBorrow);
       poolList.appendChild(tip);
     }
+    // 锁定了一个没权益 / 已失效的借用源时必须说出来 —— 否则借用静默无效，
+    // 用户只会看到「画质没变」而没有任何线索。resolveBorrow 用 reason 带回原因。
+    if (o.borrowMode === 'manual' && o.borrowReason) {
+      const warn = el('div', 'banner warn', '⚠ ' + o.borrowReason);
+      poolList.appendChild(warn);
+    }
 
     for (const r of o.rows) {
       poolList.appendChild(poolRow(r, o));
