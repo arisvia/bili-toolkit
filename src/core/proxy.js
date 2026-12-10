@@ -342,9 +342,12 @@ async function sendWithB(method, url, headers, body) {
  *      但只要键前缀不同就永远撞不上，预热等于白跑。所以这里按「业务主键 + 借用范围」归一。
  *   2. **drm_tech_type 不参与响应内容。** 实测 drm=none/1/2 三种取值下 q / max / 流数量完全一致，
  *      只有音频数组顺序不同 —— 而顺序我们本来就会按偏好重排。留着它只会让同一集多打几次。
- *   3. **绝不能只靠 ep_id / bvid。** 播放器切集时的 URL 常常不带 cid，
- *      键会退化成 `ep=…`；一旦两集的 ep_id 取值相同就会**跨集串缓存**，把上一集的流喂给下一集。
- *      所以缺 cid 时宁可放弃缓存（返回 null），也不能赌。
+ *   3. **判据按端点类型分开。** 播放器的番剧请求**只带 ep_id、不带 cid**
+ *      （实测：`.../pgc/player/web/v2/playurl?…&ep_id=1231560&drm_tech_type=2`），
+ *      而 ep_id 本身就唯一标识一集（同一集内的多个 cid 是同一集的不同清晰度，
+ *      缓存键一致反而能提高命中率），所以番剧有 ep_id 即可成键。
+ *      UGC 则不同：同一 bvid 下有多个分P，**只有 cid 能区分**，缺 cid 必须拒绝缓存。
+ *      早先这里一刀切要求 cid，结果番剧预热永远撞不上 —— 正是要修的那个 bug。
  */
 export function cacheKey(ep, url, body) {
   let identity = '';
@@ -360,12 +363,14 @@ export function cacheKey(ep, url, body) {
     const roomId = sp.get('room_id');
     if (roomId) {
       parts.push('room=' + roomId);
+    } else if (epId) {
+      // 番剧：ep_id 唯一标识一集。**故意不带 cid** —— 预热带 cid、播放器请求不带，
+      // 带上就又撞不上了；同一集内多个 cid 是不同清晰度，共用一份缓存正是我们要的。
+      parts.push('ep=' + epId);
     } else {
+      // UGC：同一 bvid 下有多个分P，只有 cid 能区分是哪一集
       if (bvid) parts.push('bvid=' + bvid);
       else if (avid) parts.push('avid=' + avid);
-      if (epId) parts.push('ep=' + epId);
-      else if (seasonId) parts.push('ss=' + seasonId);
-      // cid 是「哪一集/哪一分P」的最终判据。缺了它就无法保证不跨集串缓存。
       if (!cid) return null;
       parts.push('cid=' + cid);
     }

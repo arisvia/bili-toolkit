@@ -1216,7 +1216,7 @@ console.log('\n[14] -10403 必须经 nav 复核才允许标失效（防止正常
   check('nav 复核网络失败 → 不标失效', saved.accounts[0].invalid === false, saved.accounts[0]);
 }
 
-console.log('\n[15] cacheKey：跨端点同集共享、缺 cid 拒绝缓存、drm 不参与');
+console.log('\n[15] cacheKey：跨端点同集共享、番剧按 ep_id、UGC 缺 cid 拒绝、drm 不参与');
 {
   calls.length = 0;
   replies.clear();
@@ -1242,12 +1242,42 @@ console.log('\n[15] cacheKey：跨端点同集共享、缺 cid 拒绝缓存、dr
     kPlayer
   });
 
-  const kNoCid = api.cacheKey(
+  // 播放器真实请求形状：**只有 ep_id，没有 cid**（实测）。番剧必须照样成键，
+  // 否则预热永远撞不上 —— 这正是要修的 bug。
+  const kPlayerNoCid = api.cacheKey(
     pgc,
-    'https://api.bilibili.com/pgc/player/web/v2/playurl?qn=0&ep_id=1391852&drm_tech_type=2',
+    'https://api.bilibili.com/pgc/player/web/v2/playurl?qn=0&fnval=4048&fourk=1&gaia_source=&from_client=BROWSER&is_main_page=true&need_fragment=true&ep_id=1391852&session=abc&voice_balance=1&drm_tech_type=2',
     ''
   );
-  check('缺 cid 时拒绝缓存（防跨集串流）', kNoCid === null, kNoCid);
+  check('番剧缺 cid（播放器真实形状）仍生成缓存键', typeof kPlayerNoCid === 'string', kPlayerNoCid);
+  check('预热（带 cid）与播放器（不带 cid）命中同一键', kPrefetch === kPlayerNoCid, {
+    kPrefetch,
+    kPlayerNoCid
+  });
+
+  // UGC 没有 ep_id，同一 bvid 下多个分P 只能靠 cid 区分 → 缺 cid 必须拒绝
+  const kUgcNoCid = api.cacheKey(
+    { id: 'video-playurl', kind: 'video' },
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1QWkXzdEAe&qn=0&fnval=4048',
+    ''
+  );
+  check('UGC 缺 cid 时拒绝缓存（防分P 串流）', kUgcNoCid === null, kUgcNoCid);
+
+  const kUgcP1 = api.cacheKey(
+    { id: 'video-playurl', kind: 'video' },
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1QWkXzdEAe&cid=44267013847&qn=0',
+    ''
+  );
+  const kUgcP2 = api.cacheKey(
+    { id: 'video-playurl', kind: 'video' },
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1QWkXzdEAe&cid=44252925400&qn=0',
+    ''
+  );
+  check('UGC 不同分P 不共享缓存键', kUgcP1 !== kUgcP2 && !!kUgcP1 && !!kUgcP2, { kUgcP1, kUgcP2 });
+
+  const kEp1 = api.cacheKey(pgc, 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=111&cid=111', '');
+  const kEp2 = api.cacheKey(pgc, 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=222&cid=222', '');
+  check('番剧不同集不共享缓存键', kEp1 !== kEp2, { kEp1, kEp2 });
 
   const kDrm1 = api.cacheKey(
     pgc,
@@ -1260,10 +1290,6 @@ console.log('\n[15] cacheKey：跨端点同集共享、缺 cid 拒绝缓存、dr
     ''
   );
   check('drm_tech_type 不参与缓存键', kDrm1 === kDrm2, { kDrm1, kDrm2 });
-
-  const kEp1 = api.cacheKey(pgc, 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=111&cid=111', '');
-  const kEp2 = api.cacheKey(pgc, 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=222&cid=222', '');
-  check('不同集不共享缓存键', kEp1 !== kEp2, { kEp1, kEp2 });
 
   const kLive = api.cacheKey(
     { id: 'live-playinfo', kind: 'live' },
