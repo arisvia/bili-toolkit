@@ -1366,8 +1366,10 @@ function renderDiag() {
 /* ---------------- 挂载与开关 ---------------- */
 
 function toggle(force) {
+  if (!root || !root.isConnected) return;
   open = force === undefined ? !open : force;
   const p = root.querySelector('.panel');
+  if (!p) return;
   p.classList.toggle('show', open);
   if (open) {
     if (syncHeaderPower) syncHeaderPower();
@@ -1397,8 +1399,18 @@ function isEditableTarget(elNode) {
 export function mountPanel() {
   if (root && root.isConnected) {
     dock.renderDot();
-    return;
+    return true;
   }
+  /*
+   * @run-at document-start 时 body / head / documentElement 可能都还不存在
+   * （实测：三者同时为 null）。此时 appendChild 必然抛 TypeError，而 boot() 里
+   * mountPanel() 之后的 registerMenus() / restorePlaybackProgress() / store.onChange()
+   * 会全部不执行 —— 表现为「面板与悬浮窗彻底不出现」，刷新一次又好了。
+   *
+   * 所以这里不能硬失败：拿不到挂载点就返回 false，由调用方等 DOM 就绪后重试。
+   */
+  const host = document.body || document.documentElement;
+  if (!host) return false;
   ensureStyle(ID);
   root = document.createElement('div');
   root.id = ID;
@@ -1408,7 +1420,7 @@ export function mountPanel() {
       <div class="dock-tray glass"></div>
       <div class="dot glass" role="button" tabindex="0"><div class="face"></div></div>
     </div>`;
-  (document.body || document.documentElement).appendChild(root);
+  host.appendChild(root);
 
   const panel = root.querySelector('.panel');
   buildPanel(panel);
@@ -1449,11 +1461,12 @@ export function mountPanel() {
     .catch(() => {});
   dock.renderDot();
   setInterval(() => dock.renderDot(), 2000);
+  return true;
 }
 
 /** 菜单命令统一走这里，避免出现第二份配置界面 */
 export function openPanel() {
-  mountPanel();
+  if (!mountPanel()) return;
   if (switchTabFn && !overview().rows.length) switchTabFn('pool');
   toggle(true);
 }

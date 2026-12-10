@@ -135,7 +135,21 @@ function boot() {
     }, 250);
   }
 
-  mountPanel();
+  /*
+   * mountPanel() 在 document-start 可能拿不到挂载点（body / documentElement 都还不存在），
+   * 这种情况必须**等 DOM 就绪后重试**，绝不能让异常冒出来打断 boot() 后半段 ——
+   * 菜单注册、跨标签页同步、进度恢复都要照常生效。
+   */
+  if (!mountPanel()) {
+    const mountTimer = setInterval(() => {
+      if (mountPanel()) clearInterval(mountTimer);
+    }, 0);
+    // 兜底：DOMContentLoaded 时若还没挂上，再试一次
+    document.addEventListener('DOMContentLoaded', () => {
+      clearInterval(mountTimer);
+      mountPanel();
+    });
+  }
   registerMenus();
   restorePlaybackProgress();
   store.onChange(SYNC_KEYS, (key, _oldVal, _newVal, remote) => {

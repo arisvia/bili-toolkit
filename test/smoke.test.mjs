@@ -593,6 +593,251 @@ console.log('\n[14] 面板必须把「锁定借用源无权益」的警告渲染
   check('警告用 warn 样式（不是普通提示）', /banner warn[\s\S]{0,80}borrowReason/.test(panel));
 }
 
+console.log('\n[15] 面板挂载在 document-start 拿不到挂载点时绝不能抛错');
+{
+  /*
+   * 真实缺陷（已修）：@run-at document-start 时 body / head / documentElement 可能同时为 null，
+   * 原 mountPanel() 直接 `(document.body || document.documentElement).appendChild(root)` →
+   * TypeError，而 boot() 里 mountPanel() 之后的 registerMenus() / store.onChange() 全部不执行，
+   * 表现为「面板与悬浮窗彻底不出现，刷新一次又好了」。
+   *
+   * 这里用最小 DOM stub **真的调用** mountPanel()，而不是 grep 源码 ——
+   * grep 类断言在功能坏掉时依然会通过。
+   */
+  function makeEl(tag) {
+    const e = {
+      tagName: String(tag).toUpperCase(),
+      id: '',
+      className: '',
+      textContent: '',
+      innerHTML: '',
+      style: { cssText: '', background: '', display: '' },
+      dataset: {},
+      children: [],
+      childNodes: [],
+      isConnected: false,
+      parentElement: null,
+      title: '',
+      src: '',
+      type: '',
+      value: '',
+      checked: false,
+      classList: {
+        _s: new Set(),
+        add(c) {
+          this._s.add(c);
+        },
+        remove(c) {
+          this._s.delete(c);
+        },
+        toggle(c, f) {
+          if (f === undefined) this._s.has(c) ? this._s.delete(c) : this._s.add(c);
+          else f ? this._s.add(c) : this._s.delete(c);
+        },
+        contains(c) {
+          return this._s.has(c);
+        }
+      },
+      appendChild(c) {
+        c.parentElement = this;
+        c.isConnected = this.isConnected;
+        this.children.push(c);
+        this.childNodes.push(c);
+        return c;
+      },
+      append(...cs) {
+        for (const c of cs) this.appendChild(c);
+      },
+      prepend(...cs) {
+        for (const c of cs.reverse()) {
+          c.parentElement = this;
+          this.children.unshift(c);
+          this.childNodes.unshift(c);
+        }
+      },
+      insertBefore(c) {
+        c.parentElement = this;
+        this.children.unshift(c);
+        this.childNodes.unshift(c);
+        return c;
+      },
+      removeChild(c) {
+        this.children = this.children.filter((x) => x !== c);
+        return c;
+      },
+      remove() {
+        if (this.parentElement)
+          this.parentElement.children = this.parentElement.children.filter((x) => x !== this);
+        this.isConnected = false;
+      },
+      setAttribute(k, v) {
+        this[k] = v;
+      },
+      getAttribute(k) {
+        return this[k];
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {
+        return true;
+      },
+      querySelector() {
+        return makeEl('div');
+      },
+      querySelectorAll() {
+        return [];
+      },
+      getBoundingClientRect() {
+        return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
+      },
+      contains() {
+        return false;
+      },
+      focus() {},
+      click() {},
+      scrollIntoView() {}
+    };
+    return e;
+  }
+
+  const doc = {
+    head: null,
+    body: null,
+    documentElement: null,
+    readyState: 'loading',
+    createElement: (t) => makeEl(t),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+    activeElement: null
+  };
+
+  const saved = {
+    document: globalThis.document,
+    window: globalThis.window,
+    location: globalThis.location,
+    sessionStorage: globalThis.sessionStorage,
+    setInterval: globalThis.setInterval,
+    setTimeout: globalThis.setTimeout,
+    GM_getValue: globalThis.GM_getValue,
+    GM_setValue: globalThis.GM_setValue,
+    GM_addValueChangeListener: globalThis.GM_addValueChangeListener,
+    GM_removeValueChangeListener: globalThis.GM_removeValueChangeListener,
+    GM_xmlhttpRequest: globalThis.GM_xmlhttpRequest,
+    GM_cookie: globalThis.GM_cookie,
+    GM_setCookie: globalThis.GM_setCookie,
+    GM_info: globalThis.GM_info
+  };
+
+  globalThis.document = doc;
+  globalThis.window = {
+    postMessage() {},
+    trustedTypes: undefined,
+    addEventListener() {},
+    location: { href: 'https://www.bilibili.com/video/BV1x/', pathname: '/video/BV1x/' }
+  };
+  globalThis.location = globalThis.window.location;
+  globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  globalThis.setInterval = () => 1;
+  globalThis.setTimeout = () => 1;
+  globalThis.GM_getValue = (k, d) => d;
+  globalThis.GM_setValue = () => {};
+  globalThis.GM_addValueChangeListener = () => 1;
+  globalThis.GM_removeValueChangeListener = () => {};
+  globalThis.GM_xmlhttpRequest = () => {};
+  globalThis.GM_cookie = { list: () => [], set: () => {}, delete: () => {} };
+  globalThis.GM_setCookie = () => {};
+  globalThis.GM_info = { script: { version: 'test' } };
+
+  let panelMod = null;
+  let loadErr = '';
+  try {
+    const res = await esbuild.build({
+      entryPoints: [path.join(ROOT, 'src/ui/panel.js')],
+      bundle: true,
+      format: 'esm',
+      write: false,
+      platform: 'neutral',
+      target: 'es2022',
+      logLevel: 'silent'
+    });
+    panelMod = await import(
+      'data:text/javascript;base64,' + Buffer.from(res.outputFiles[0].text, 'utf8').toString('base64')
+    );
+  } catch (e) {
+    loadErr = String((e && e.message) || e);
+  }
+
+  if (!panelMod) {
+    check('panel.js 可在最小 DOM stub 下加载', false, loadErr);
+  } else {
+    // 1) 三个挂载点全为 null：必须返回 false，绝不抛错
+    let nullHostThrew = '';
+    let nullHostRet;
+    try {
+      nullHostRet = panelMod.mountPanel();
+    } catch (e) {
+      nullHostThrew = String((e && e.message) || e);
+    }
+    check('挂载点全为 null 时不抛错（否则 boot() 后半段全废）', nullHostThrew === '', nullHostThrew);
+    check('挂载点全为 null 时返回 false，交给调用方重试', nullHostRet === false, String(nullHostRet));
+
+    // 2) body 出现后重试必须成功
+    doc.body = makeEl('body');
+    doc.body.isConnected = true;
+    doc.documentElement = doc.body;
+    doc.head = makeEl('head');
+    doc.head.isConnected = true;
+
+    let retryThrew = '';
+    let retryRet;
+    try {
+      retryRet = panelMod.mountPanel();
+    } catch (e) {
+      retryThrew = String((e && e.message) || e);
+    }
+    check('body 就绪后重试成功挂载', retryThrew === '' && retryRet === true, retryThrew || String(retryRet));
+
+    // 3) 重复调用幂等
+    let dupThrew = '';
+    let dupRet;
+    try {
+      dupRet = panelMod.mountPanel();
+    } catch (e) {
+      dupThrew = String((e && e.message) || e);
+    }
+    check('重复挂载幂等，不产生第二个根节点', dupThrew === '' && dupRet === true, dupThrew);
+
+    // 4) 挂载后的常规入口不能因新增的守卫而抛错
+    let afterThrew = '';
+    try {
+      panelMod.refreshPanel();
+      panelMod.openPanel();
+    } catch (e) {
+      afterThrew = String((e && e.message) || e);
+    }
+    check('挂载后 refreshPanel / openPanel 正常', afterThrew === '', afterThrew);
+  }
+
+  // 还原全局，避免污染后续测试
+  globalThis.document = saved.document;
+  globalThis.window = saved.window;
+  globalThis.location = saved.location;
+  globalThis.sessionStorage = saved.sessionStorage;
+  globalThis.setInterval = saved.setInterval;
+  globalThis.setTimeout = saved.setTimeout;
+  globalThis.GM_getValue = saved.GM_getValue;
+  globalThis.GM_setValue = saved.GM_setValue;
+  globalThis.GM_addValueChangeListener = saved.GM_addValueChangeListener;
+  globalThis.GM_removeValueChangeListener = saved.GM_removeValueChangeListener;
+  globalThis.GM_xmlhttpRequest = saved.GM_xmlhttpRequest;
+  globalThis.GM_cookie = saved.GM_cookie;
+  globalThis.GM_setCookie = saved.GM_setCookie;
+  globalThis.GM_info = saved.GM_info;
+}
+
 console.log('');
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);
