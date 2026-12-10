@@ -1084,7 +1084,105 @@ console.log('\n[14] -10403 必须经 nav 复核才允许标失效（防止正常
   check('nav 复核确认未登录 → 正确标记失效', saved.accounts[0].invalid === true, saved.accounts[0]);
 }
 {
-  // 场景 C：nav 复核自己网络失败 → 绝不标失效（宁可降级也不能凭抖动打死好账号）
+  // 场景 C：nav 复核确认账号真的失效 → 标记失效并自动切换到备用大会员重试。
+  // 这条链路最容易在改动中断掉：既不能漏掉切换（当次播放直接降级），
+  // 也不能在切换后仍用旧账号的 Cookie 发请求。
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  const B2_COOKIE = 'SESSDATA=b2-backup-vip; bili_jct=b2-csrf; DedeUserID=888';
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'plain-a',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'plain-a',
+        cookie: 'SESSDATA=a-plain; bili_jct=a-csrf; DedeUserID=111',
+        mid: '111',
+        uname: 'A',
+        vipStatus: 0,
+        vipType: 0,
+        invalid: false,
+        checkedAt: Date.now()
+      },
+      {
+        id: 'vip-1',
+        cookie: B_COOKIE,
+        mid: '999',
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      },
+      {
+        id: 'vip-2',
+        cookie: B2_COOKIE,
+        mid: '888',
+        uname: 'VIP2',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  // VIP1 的 playurl 回 -10403（文案不含限制关键词 → 触发 nav 复核）
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', (rec) => {
+    if (rec.cookie.includes('b-secret')) {
+      return { text: JSON.stringify({ code: -10403, message: '大会员专享' }) };
+    }
+    return {
+      text: JSON.stringify({ code: 0, data: { quality: 120, dash: { video: [], audio: [] } } })
+    };
+  });
+  // VIP1 的 nav 复核确认未登录 → 应当标失效并切换；VIP2 的 nav 正常
+  replies.set('https://api.bilibili.com/x/web-interface/nav', (rec) => {
+    if (rec.cookie && rec.cookie.includes('b-secret')) {
+      return { text: JSON.stringify({ code: -101, message: '账号未登录' }) };
+    }
+    return {
+      text: JSON.stringify({
+        code: 0,
+        data: {
+          mid: 888,
+          uname: 'VIP2',
+          vipStatus: 1,
+          vipType: 2,
+          wbi_img: {
+            img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+            sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png'
+          }
+        }
+      })
+    };
+  });
+  const api = await loadProxyModule(ctx);
+  const r = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1&cid=1&qn=32',
+    method: 'GET'
+  });
+  const saved = ctx.GM_getValue('b.accounts');
+  check(
+    '复核确认失效后自动切换至备用大会员重试成功',
+    r.passthrough === false && JSON.parse(r.body).data.quality === 120,
+    r.passthrough
+  );
+  check('VIP1 被标记失效', saved.accounts.find((a) => a.id === 'vip-1').invalid === true);
+  check(
+    'VIP2 保持有效',
+    saved.accounts.find((a) => a.id === 'vip-2').invalid === false,
+    saved.accounts.find((a) => a.id === 'vip-2')
+  );
+  check(
+    '切换后确实用了备用账号的 Cookie',
+    calls.some((c) => c.url.includes('playurl') && String(c.cookie).includes('b2-backup-vip')),
+    calls.map((c) => String(c.cookie).slice(0, 30))
+  );
+}
+{
+  // 场景 D：nav 复核自己网络失败 → 绝不标失效（宁可降级也不能凭抖动打死好账号）
   calls.length = 0;
   replies.clear();
   const ctx = makeContext();
