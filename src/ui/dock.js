@@ -19,8 +19,12 @@ export function createDockRenderer({ getRoot, getState, onToggleBorrow, onBorrow
     const enabled = store.isEnabled();
     const fp =
       rows
-        .map((r) => `${r.id}:${r.isActive}:${r.isBorrow}:${r.uname}:${r.vip}:${r.invalid}:${r.face}`)
+        .map(
+          (r) => `${r.id}:${r.isActive}:${r.isBorrow}:${r.label}:${r.uname}:${r.vip}:${r.invalid}:${r.face}`
+        )
         .join('|') +
+      '|mid:' +
+      (o.browserMid || '') +
       '|canWrite:' +
       o.canWrite +
       '|en:' +
@@ -66,6 +70,7 @@ export function createDockRenderer({ getRoot, getState, onToggleBorrow, onBorrow
       if (r.face) {
         const img = el('img', 'avatar');
         img.src = r.face;
+        img.referrerPolicy = 'no-referrer';
         item.appendChild(img);
       } else {
         const init = el('span', 'avatar avatar-initial', (r.uname || r.mid || '?')[0]);

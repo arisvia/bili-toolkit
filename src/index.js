@@ -18,7 +18,12 @@ import { mountPanel, refreshPanel } from './ui/panel.js';
 import { registerMenus } from './ui/menu.js';
 import { cookieProblem, ensureMixinKey, hasCookie } from './core/session.js';
 import { pool, resolveBorrow } from './core/accounts.js';
-import { restorePlaybackProgress, invalidateBrowserWho, autoReprobe } from './core/switcher.js';
+import {
+  restorePlaybackProgress,
+  invalidateBrowserWho,
+  autoReprobe,
+  syncActiveFromCookie
+} from './core/switcher.js';
 function randomToken() {
   const buf = new Uint32Array(4);
   try {
@@ -61,6 +66,10 @@ function boot() {
   const token = randomToken();
   setToken(token);
 
+  // 读一次池子并按浏览器当前 DedeUserID 同步 activeId，确保钩子内联配置与首屏取流对齐
+  pool();
+  syncActiveFromCookie();
+
   startBus(() => liveConfig());
   injectHook(hookSource, token, (ok) => {
     if (!ok) log.warn(TEXT.startup.hookFailed);
@@ -70,8 +79,6 @@ function boot() {
 
   // 提前把 wbi 密钥拉好。原来是懒加载（等第一次要签名时才去取），
   // 而播放器的首个 playurl 往往几十毫秒内就到，必然赶不上 → 第一次永远退回原始参数。
-  // 读一次池子，顺带完成旧版单账号数据的迁移。
-  pool();
   const initialConfigReady = store.isEnabled() && hasCookie();
   if (initialConfigReady) {
     try {

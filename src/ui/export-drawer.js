@@ -139,7 +139,8 @@ export function createStreamExportDrawer(idPrefix) {
     }
     const pathname = typeof location !== 'undefined' ? String(location.pathname || '') : '';
     const samePage =
-      (media.bvid && pathname.includes(media.bvid)) || (media.epId && pathname.includes('ep' + media.epId));
+      (media.bvid && pathname.includes(media.bvid)) ||
+      (media.epId && (pathname.includes('ep' + media.epId) || pathname.startsWith('/bangumi/play/ss')));
     const freshTitle = samePage ? getPageVideoTitle(media) : media.title;
     const files = buildTrackFilenames({ ...media, title: freshTitle || media.title }, vTrack, aTrack, dTrack);
     let out = '';

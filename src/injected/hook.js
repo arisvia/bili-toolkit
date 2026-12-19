@@ -31,6 +31,7 @@ import { createPrefetcher } from './prefetch.js';
     CFG.patchVip === undefined
       ? canBorrow && (CFG.patchUi === undefined ? true : !!CFG.patchUi)
       : !!CFG.patchVip;
+  let borrowScope = CFG.borrowScope || 'all';
   let patchUi = !!CFG.patchUi;
   let doPrefetch = !!CFG.prefetch;
   let softLogout = CFG.softLogout !== false;
@@ -42,9 +43,76 @@ import { createPrefetcher } from './prefetch.js';
 
   let intercepted = 0;
   let playinfoHooked = false;
+  let prefetcher = null;
+  let passthroughBeforeBorrow = false;
+  let videoDelayedReloaded = false;
+
+  function isBangumiPath() {
+    try {
+      return (
+        typeof location !== 'undefined' &&
+        typeof location.pathname === 'string' &&
+        location.pathname.indexOf('/bangumi/play/') === 0
+      );
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isLiveHost() {
+    try {
+      return typeof location !== 'undefined' && location.hostname === 'live.bilibili.com';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isHomePath() {
+    try {
+      if (typeof location === 'undefined') return false;
+      const host = location.hostname || '';
+      const path = location.pathname || '';
+      if (host && host !== 'www.bilibili.com') return false;
+      return path === '/' || path === '/index.html';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function matchesPageScope() {
+    if (isHomePath()) return false;
+    if (!borrowScope || borrowScope === 'all') return true;
+    if (isLiveHost()) return false;
+    const bangumi = isBangumiPath();
+    if (borrowScope === 'ogv') return bangumi;
+    if (borrowScope === 'video') return !bangumi;
+    return true;
+  }
+
+  function effHidePlayinfo() {
+    return hidePlayinfo && matchesPageScope();
+  }
+
+  function effCanBorrow() {
+    return canBorrow && matchesPageScope();
+  }
+
+  function effPatchVip() {
+    return patchVip && matchesPageScope();
+  }
 
   function getState() {
-    return { token, hidePlayinfo, canBorrow, patchVip, patchUi, doPrefetch, softLogout, region };
+    return {
+      token,
+      hidePlayinfo: effHidePlayinfo(),
+      canBorrow: effCanBorrow(),
+      patchVip: effPatchVip(),
+      borrowScope,
+      patchUi,
+      doPrefetch,
+      softLogout,
+      region
+    };
   }
 
   /* ---------------- URL 匹配 ---------------- */
@@ -134,31 +202,69 @@ import { createPrefetcher } from './prefetch.js';
 
   function selfState() {
     let hidden = false;
+    const curHide = effHidePlayinfo();
     try {
-      hidden = hidePlayinfo && typeof window.__playinfo__ === 'undefined';
+      hidden = curHide && typeof window.__playinfo__ === 'undefined';
     } catch (e) {}
     return {
       intercepted: intercepted,
       playinfoHooked: playinfoHooked,
       playinfoHidden: playinfoHooked && hidden,
-      hidePlayinfo: hidePlayinfo,
-      canBorrow: canBorrow,
+      hidePlayinfo: curHide,
+      canBorrow: effCanBorrow(),
       softLogout: softLogout,
       sandboxAlive: sandboxAlive
     };
   }
 
+  function tryReloadVideoPlayer() {
+    let tries = 0;
+    const run = () => {
+      try {
+        const p = window.player;
+        if (p && typeof p.reload === 'function') {
+          p.reload();
+          return true;
+        }
+        if (p && typeof p.reloadMedia === 'function') {
+          p.reloadMedia();
+          return true;
+        }
+      } catch (e) {
+        return true;
+      }
+      return false;
+    };
+    if (run()) return;
+    const timer = setInterval(() => {
+      tries++;
+      if (!effCanBorrow() || run() || tries >= 10) clearInterval(timer);
+    }, 200);
+  }
+
   function applyCfg(cfg) {
     if (!cfg) return;
+    const prevCanBorrow = effCanBorrow();
     if (typeof cfg.hidePlayinfo === 'boolean') hidePlayinfo = cfg.hidePlayinfo;
     if (typeof cfg.canBorrow === 'boolean') canBorrow = cfg.canBorrow;
     if (typeof cfg.patchVip === 'boolean') patchVip = cfg.patchVip;
+    if (typeof cfg.borrowScope === 'string') borrowScope = cfg.borrowScope;
     if (typeof cfg.patchUi === 'boolean') patchUi = cfg.patchUi;
     if (typeof cfg.prefetch === 'boolean') doPrefetch = cfg.prefetch;
     if (typeof cfg.softLogout === 'boolean') softLogout = cfg.softLogout;
     if (typeof cfg.region === 'string') region = cfg.region;
+    const nextCanBorrow = effCanBorrow();
     updateSsHooks();
+    patchSsUser();
     nanoCtrl.onConfigChange();
+    if (!prevCanBorrow && nextCanBorrow) {
+      if (prefetcher) prefetcher.tryPrefetch();
+      if (passthroughBeforeBorrow && !videoDelayedReloaded && !isBangumiPath()) {
+        videoDelayedReloaded = true;
+        passthroughBeforeBorrow = false;
+        tryReloadVideoPlayer();
+      }
+    }
   }
 
   window.addEventListener('message', (ev) => {
@@ -213,17 +319,17 @@ import { createPrefetcher } from './prefetch.js';
       configurable: true,
       enumerable: true,
       get() {
-        return hidePlayinfo ? undefined : playinfoValue;
+        return effHidePlayinfo() ? undefined : playinfoValue;
       },
       set(v) {
         playinfoValue = v;
-        if (!hidePlayinfo && v && typeof v === 'object') {
+        if (!effHidePlayinfo() && v && typeof v === 'object') {
           reportPassiveMedia(location.href, v, 'ssr-playinfo');
         }
       }
     });
     playinfoHooked = true;
-    if (!hidePlayinfo && playinfoValue && typeof playinfoValue === 'object') {
+    if (!effHidePlayinfo() && playinfoValue && typeof playinfoValue === 'object') {
       reportPassiveMedia(location.href, playinfoValue, 'ssr-playinfo');
     }
   } catch (e) {}
@@ -237,21 +343,18 @@ import { createPrefetcher } from './prefetch.js';
       configurable: true,
       enumerable: true,
       get() {
-        return patchVip && hydrateValue ? patchVipFlags(hydrateValue) : hydrateValue;
+        return effPatchVip() && hydrateValue ? patchVipFlags(hydrateValue) : hydrateValue;
       },
       set(v) {
-        hydrateValue = patchVip && v ? patchVipFlags(v) : v;
+        hydrateValue = effPatchVip() && v ? patchVipFlags(v) : v;
       }
     });
   } catch (e) {}
 
-  nanoCtrl.install();
-
-  function patchSsUser() {
+  function patchInitialStateObj(s) {
+    if (!s || typeof s !== 'object') return s;
     try {
-      const s = window.__INITIAL_STATE__;
-      if (!s) return;
-      if (patchVip && s.user && typeof s.user === 'object') {
+      if (effPatchVip() && s.user && typeof s.user === 'object') {
         if (typeof s.user.vipStatus === 'number' && s.user.vipStatus !== 1) s.user.vipStatus = 1;
         if (typeof s.user.vipType === 'number' && s.user.vipType !== 2) s.user.vipType = 2;
         const v = s.user.vip;
@@ -262,11 +365,42 @@ import { createPrefetcher } from './prefetch.js';
       }
       if (region !== 'off') patchSsRegionState(s, region);
     } catch (e) {}
+    return s;
+  }
+
+  let initialStateValue;
+  try {
+    initialStateValue = window.__INITIAL_STATE__;
+  } catch (e) {}
+  if (initialStateValue && typeof initialStateValue === 'object') {
+    patchInitialStateObj(initialStateValue);
+  }
+  try {
+    Object.defineProperty(window, '__INITIAL_STATE__', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return patchInitialStateObj(initialStateValue);
+      },
+      set(v) {
+        initialStateValue = patchInitialStateObj(v);
+        if (prefetcher && v && typeof v === 'object') prefetcher.tryPrefetch();
+      }
+    });
+  } catch (e) {}
+
+  nanoCtrl.install();
+
+  function patchSsUser() {
+    try {
+      const s = window.__INITIAL_STATE__;
+      if (s) patchInitialStateObj(s);
+    } catch (e) {}
   }
 
   let ssTimer = null;
   function updateSsHooks() {
-    if (patchVip || region !== 'off') {
+    if (effPatchVip() || region !== 'off') {
       if (!ssTimer) {
         ssTimer = setInterval(patchSsUser, 200);
         setTimeout(() => {
@@ -285,12 +419,24 @@ import { createPrefetcher } from './prefetch.js';
 
   /* ---------------- 本地响应伪装 ---------------- */
 
+  function serializeRespHeaders(headers) {
+    if (!headers || typeof headers.forEach !== 'function') return '';
+    const lines = [];
+    headers.forEach((v, k) => {
+      const lk = String(k).toLowerCase();
+      if (lk === 'content-encoding' || lk === 'content-length' || lk === 'transfer-encoding') return;
+      lines.push(k + ': ' + v);
+    });
+    return lines.join('\r\n');
+  }
+
   function patchLocal(text) {
-    if (!patchVip && region === 'off') return text;
+    const doVip = effPatchVip();
+    if (!doVip && region === 'off') return text;
     try {
       const o = JSON.parse(text);
       if (o && typeof o === 'object') {
-        if (patchVip) patchVipFlags(o);
+        if (doVip) patchVipFlags(o);
         if (region !== 'off') patchRegion(o, region);
         return JSON.stringify(o);
       }
@@ -337,19 +483,20 @@ import { createPrefetcher } from './prefetch.js';
       return;
     }
 
-    if (isSandboxTarget(st.url, st.method)) {
+    if (!isHomePath() && isSandboxTarget(st.url, st.method)) {
       st.handled = true;
       const self = this;
       callSandbox({
         method: st.method,
         url: st.url,
         headers: st.headers,
-        body: typeof body === 'string' ? body : ''
+        body: body ? serializeBody({ body }, null) : ''
       }).then((res) => {
         if (res && !res.passthrough && res.body !== undefined) {
           emulateXhr(self, res, st.url);
           return;
         }
+        if (!effCanBorrow()) passthroughBeforeBorrow = true;
         if (typeof self.addEventListener === 'function') {
           self.addEventListener('load', () => {
             try {
@@ -370,24 +517,28 @@ import { createPrefetcher } from './prefetch.js';
       return;
     }
 
-    if (isLocalTarget(st.url)) {
+    if (!isHomePath() && (effPatchVip() || region !== 'off') && isLocalTarget(st.url)) {
       st.handled = true;
       const self2 = this;
-      origFetch(st.url, {
+      const reqInit = {
         method: st.method,
         headers: st.headers,
         credentials: 'include'
-      })
+      };
+      if (body && st.method !== 'GET' && st.method !== 'HEAD') reqInit.body = body;
+      origFetch(st.url, reqInit)
         .then((resp) => {
           if (!resp || !resp.ok) throw new Error('bad response');
-          return resp.clone().text();
+          const status = resp.status || 200;
+          const statusText = resp.statusText || 'OK';
+          const headersRaw = serializeRespHeaders(resp.headers);
+          return resp
+            .clone()
+            .text()
+            .then((text) => ({ status, statusText, headersRaw, text }));
         })
-        .then((text) => {
-          emulateXhr(
-            self2,
-            { status: 200, statusText: 'OK', body: patchLocal(text), headersRaw: '' },
-            st.url
-          );
+        .then(({ status, statusText, headersRaw, text }) => {
+          emulateXhr(self2, { status, statusText, body: patchLocal(text), headersRaw }, st.url);
         })
         .catch(() => {
           origSend.call(self2, body);
@@ -411,7 +562,7 @@ import { createPrefetcher } from './prefetch.js';
       });
     }
 
-    if (isSandboxTarget(url, method)) {
+    if (!isHomePath() && isSandboxTarget(url, method)) {
       return callSandbox({
         method,
         url,
@@ -419,6 +570,7 @@ import { createPrefetcher } from './prefetch.js';
         body: serializeBody(init, input)
       }).then((res) => {
         if (res && !res.passthrough && res.body !== undefined) return makeResponse(res, url);
+        if (!effCanBorrow()) passthroughBeforeBorrow = true;
         return origFetch.apply(self, args).then((resp) => {
           try {
             if (resp && resp.ok && typeof resp.clone === 'function') {
@@ -434,18 +586,20 @@ import { createPrefetcher } from './prefetch.js';
       });
     }
 
-    if (isLocalTarget(url)) {
+    if (!isHomePath() && (effPatchVip() || region !== 'off') && isLocalTarget(url)) {
       return origFetch.apply(self, args).then((resp) => {
         if (!resp || !resp.ok) return resp;
+        const headersRaw = serializeRespHeaders(resp.headers);
         return resp
           .clone()
           .text()
           .then((t) =>
             makeResponse(
-              { body: patchLocal(t), status: resp.status, statusText: resp.statusText, headersRaw: '' },
+              { body: patchLocal(t), status: resp.status, statusText: resp.statusText, headersRaw },
               url
             )
-          );
+          )
+          .catch(() => resp);
       });
     }
 
@@ -454,7 +608,13 @@ import { createPrefetcher } from './prefetch.js';
 
   /* ---------------- 预热与握手 ---------------- */
 
-  const prefetcher = createPrefetcher(getState, post);
+  prefetcher = createPrefetcher(getState, post, () => {
+    passthroughBeforeBorrow = false;
+    videoDelayedReloaded = false;
+    updateSsHooks();
+    patchSsUser();
+    nanoCtrl.onConfigChange();
+  });
   post({ type: 'hello', token: token, state: selfState() });
   prefetcher.start();
 })();

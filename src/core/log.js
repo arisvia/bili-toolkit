@@ -48,8 +48,19 @@ export const QUALITY_NAME = {
   120: '4K',
   125: 'HDR',
   126: '杜比视界',
-  127: '8K'
+  127: '8K',
+  150: '高清',
+  250: '超清',
+  400: '蓝光',
+  1000: 'HDR',
+  10000: '原画',
+  20000: '4K',
+  30000: '杜比'
 };
+
+export function clearCurrentMedia() {
+  stats.current = null;
+}
 
 const CODEC_NAME = { 7: 'AVC', 12: 'HEVC', 13: 'AV1' };
 

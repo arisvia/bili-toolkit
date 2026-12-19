@@ -728,6 +728,204 @@ console.log('\n[12] 播放器就地重载与直通态被动流采集');
   env.win.__teardown();
 }
 
+console.log('\n[13] __INITIAL_STATE__ 赋值即同步补写 user VIP（消除 200ms 竞态且不误改 upData）');
+{
+  const env = makeEnv({ hidePlayinfo: true, canBorrow: true, patchVip: true });
+  env.vmGlobal.__INITIAL_STATE__ = {
+    videoData: { bvid: 'BV1SYNC', cid: 99 },
+    user: { vipStatus: 0, vipType: 0, vip: { status: 0, type: 0 } },
+    upData: { vipStatus: 0, vipType: 0 }
+  };
+  // 零延迟同步校验，不等 200ms 轮询
+  check(
+    '__INITIAL_STATE__.user.vipStatus 赋值瞬间即变为 1',
+    env.vmGlobal.__INITIAL_STATE__.user.vipStatus === 1
+  );
+  check(
+    '__INITIAL_STATE__.user.vip.type 赋值瞬间即变为 2',
+    env.vmGlobal.__INITIAL_STATE__.user.vip.type === 2
+  );
+  check('UP 主的 upData.vipStatus 不受误伤', env.vmGlobal.__INITIAL_STATE__.upData.vipStatus === 0);
+  env.win.__teardown();
+}
+
+console.log('\n[14] borrowScope 与首页隔离（仅番剧不挡普通视频 / 仅视频不接管 nano / 首页完全直通）');
+{
+  // 1) borrowScope='ogv' 在 /video/BV1xx 上不隐藏 __playinfo__、不伪造 nav
+  const ogvOnly = makeEnv({ hidePlayinfo: true, canBorrow: true, patchVip: true, borrowScope: 'ogv' });
+  check(
+    '仅番剧模式下普通视频页保留 __playinfo__',
+    ogvOnly.win.__playinfo__ && ogvOnly.win.__playinfo__.data.quality === 32
+  );
+  const ogvNav = await (await ogvOnly.win.fetch('https://api.bilibili.com/x/web-interface/nav')).json();
+  check('仅番剧模式下普通视频页不伪造 nav VIP', ogvNav.data.vipStatus === 0);
+  ogvOnly.win.__teardown();
+
+  // 2) borrowScope='video' 在 /bangumi/play/ep123 上不接管 nanoPlayer
+  const videoOnly = makeEnv({ hidePlayinfo: true, canBorrow: true, patchVip: true, borrowScope: 'video' });
+  videoOnly.win.location.pathname = '/bangumi/play/ep123';
+  const p = {
+    cfg: null,
+    updateRequestConfig(n) {
+      this.cfg = n;
+    },
+    on() {},
+    reload() {}
+  };
+  videoOnly.vmGlobal.nano = { createPlayer: () => p };
+  videoOnly.vmGlobal.nano.createPlayer({ requestConfig: { reqHttpPlayUrlInfo: 'keep' } });
+  p.updateRequestConfig({ reqHttpPlayUrlInfo: 'keep' });
+  check('仅视频模式下番剧页不打 nano 接管标记', !p.__biliVipPlayerHooked);
+  check('仅视频模式下番剧页不清空 updateRequestConfig', p.cfg && p.cfg.reqHttpPlayUrlInfo === 'keep');
+  videoOnly.win.__teardown();
+
+  // 3) 首页（www.bilibili.com/）完全直通
+  const homeEnv = makeEnv({ hidePlayinfo: true, canBorrow: true, patchVip: true, borrowScope: 'all' });
+  homeEnv.win.location.hostname = 'www.bilibili.com';
+  homeEnv.win.location.pathname = '/';
+  const homeResp = await homeEnv.win.fetch(
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1H&cid=1&qn=32'
+  );
+  await homeResp.text();
+  check('首页不转发 playurl 到沙箱', homeEnv.state.sent.length === 0, homeEnv.state.sent.length);
+  check('首页直接走原生 fetch', homeEnv.state.fetched.length === 1, homeEnv.state.fetched.length);
+  homeEnv.win.__teardown();
+}
+
+console.log('\n[15] 普通视频页延迟就绪 canBorrow false→true 后触发一次 window.player.reload()');
+{
+  let reloadCalls = 0;
+  const env = makeEnv({ hidePlayinfo: true, canBorrow: false, patchVip: false }, () => ({
+    passthrough: true
+  }));
+  env.win.player = {
+    reload() {
+      reloadCalls++;
+    }
+  };
+  // GM 存储未就绪期间首屏 playurl 走了 passthrough
+  await env.win.fetch('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1DELAY&cid=1');
+  await sleep(15);
+  check('canBorrow=false 期间不会误触 reload', reloadCalls === 0, reloadCalls);
+
+  // 存储就绪，沙箱推送 canBorrow=true
+  env.win.__dispatch({
+    type: 'cfg',
+    token: TOKEN,
+    cfg: { hidePlayinfo: true, canBorrow: true, patchVip: true, borrowScope: 'all' }
+  });
+  await sleep(20);
+  check('canBorrow 翻正后自动触发一次普通视频 player.reload()', reloadCalls === 1, reloadCalls);
+  env.win.__teardown();
+}
+
+console.log('\n[16] emulate 剥离过期的 content-encoding/content-length 且 UTF-8 arraybuffer 不乱码');
+{
+  const env = makeEnv({}, () => ({
+    passthrough: false,
+    status: 200,
+    statusText: 'OK',
+    body: JSON.stringify({ code: 0, msg: '高清画质测试' }),
+    headersRaw: 'content-type: application/json\r\ncontent-encoding: gzip\r\ncontent-length: 12\r\n'
+  }));
+  env.vmGlobal.TextEncoder = TextEncoder;
+
+  const resp = await env.win.fetch('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1ENC&cid=1');
+  check('makeResponse 剥离过期 content-encoding', resp.headers.get('content-encoding') === null);
+  check('makeResponse 剥离过期 content-length', resp.headers.get('content-length') === null);
+  check('makeResponse 保留 content-type', resp.headers.get('content-type') === 'application/json');
+
+  const xhr = new env.FakeXHR();
+  xhr.responseType = 'arraybuffer';
+  xhr.open('GET', 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1ENC&cid=1');
+  xhr.send();
+  await sleep(25);
+  const decoded = new TextDecoder().decode(new Uint8Array(xhr.response));
+  check('XHR arraybuffer 正确按 UTF-8 编码中文', JSON.parse(decoded).msg === '高清画质测试', decoded);
+  check('emulateXhr 剥离过期 content-encoding 响应头', xhr.getResponseHeader('content-encoding') === null);
+  env.win.__teardown();
+}
+
+console.log('\n[17] prefetch 多 P cid 解析、防 SPA 错片预热与 /bangumi/play/ss 支持');
+{
+  const prefetched = [];
+  const env = makeEnv({ hidePlayinfo: true, canBorrow: true, prefetch: true });
+  const origPost = env.win.postMessage;
+  env.win.postMessage = (msg, target) => {
+    if (msg && msg.type === 'prefetch') prefetched.push(msg.url);
+    return origPost(msg, target);
+  };
+
+  // 1) 多 P 视频 ?p=2 应选中第 2 P 的 cid 且带 qn=127
+  env.win.location.pathname = '/video/BV1MULTIP1234';
+  env.win.location.search = '?p=2';
+  env.vmGlobal.__INITIAL_STATE__ = {
+    videoData: {
+      bvid: 'BV1MULTIP1234',
+      cid: 1001,
+      pages: [
+        { page: 1, cid: 1001 },
+        { page: 2, cid: 1002 }
+      ]
+    }
+  };
+  check(
+    '多 P 视频预热命中 P2 cid 且带 qn=127',
+    prefetched.some((u) => u.includes('cid=1002') && u.includes('qn=127')),
+    prefetched
+  );
+
+  // 2) SPA pushState 切到新 bvid 但 __INITIAL_STATE__ 还是旧视频时，不预热旧视频
+  const countBefore = prefetched.length;
+  env.win.location.pathname = '/video/BV1NEWVIDEO99';
+  env.win.location.search = '';
+  env.win.history.pushState({}, '', '/video/BV1NEWVIDEO99');
+  check(
+    '路径与 __INITIAL_STATE__.bvid 不一致时跳过预热防串片',
+    prefetched.length === countBefore,
+    prefetched
+  );
+
+  // 3) /bangumi/play/ss12345 从 __PLAYURL_HYDRATE_DATA__ 提取 ep_id 预热
+  env.win.location.pathname = '/bangumi/play/ss12345';
+  env.vmGlobal.__INITIAL_STATE__ = null;
+  env.vmGlobal.__PLAYURL_HYDRATE_DATA__ = {
+    result: { play_view_business_info: { episode_info: { ep_id: 778899, cid: 5566 } } }
+  };
+  env.win.history.pushState({}, '', '/bangumi/play/ss12345');
+  check(
+    '/bangumi/play/ss... 从 hydrate 提取 ep_id 预热 v2/playurl',
+    prefetched.some((u) => u.includes('/pgc/player/web/v2/playurl') && u.includes('ep_id=778899')),
+    prefetched
+  );
+  env.win.__teardown();
+}
+
+console.log('\n[18] 首页在开启 region 时同样直通 localTarget（nav 不改写）');
+{
+  const homeEnv = makeEnv({ hidePlayinfo: true, canBorrow: true, patchVip: true, region: 'hkmo' });
+  homeEnv.win.location.hostname = 'www.bilibili.com';
+  homeEnv.win.location.pathname = '/';
+  const navResp = await (await homeEnv.win.fetch('https://api.bilibili.com/x/web-interface/nav')).json();
+  check('首页开启 region 时仍原样返回 nav vipStatus=0', navResp.data.vipStatus === 0, navResp.data);
+  homeEnv.win.__teardown();
+}
+
+console.log('\n[19] SPA pushState 切换路径时主动发送 routeChange 清理旧流导出');
+{
+  const routeEvents = [];
+  const env = makeEnv({ hidePlayinfo: true, canBorrow: true, prefetch: true });
+  const origPost = env.win.postMessage;
+  env.win.postMessage = (msg, target) => {
+    if (msg && msg.type === 'routeChange') routeEvents.push(msg.path);
+    return origPost(msg, target);
+  };
+  env.win.location.pathname = '/video/BV1SECOND9999';
+  env.win.history.pushState({}, '', '/video/BV1SECOND9999');
+  check('pushState 变更路径触发 routeChange', routeEvents.includes('/video/BV1SECOND9999'), routeEvents);
+  env.win.__teardown();
+}
+
 allTeardowns.forEach((fn) => fn());
 
 console.log('');

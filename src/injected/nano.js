@@ -8,7 +8,6 @@ const VIP_PROMPT_SELECTOR =
 export function createNanoController(getState) {
   let promptObserver = null;
   let promptRetryTimer = null;
-  let hookPlayerRef = null;
   let playerVal = window.player;
   let createdPlayerVal = null;
   let playerWatchTimer = null;
@@ -178,6 +177,10 @@ export function createNanoController(getState) {
     };
   }
 
+  function shouldHookPlayer() {
+    return isBangumiPage() || !!nanoVal;
+  }
+
   function stopPlayerWatch() {
     if (playerWatchTimer) {
       clearInterval(playerWatchTimer);
@@ -187,7 +190,7 @@ export function createNanoController(getState) {
 
   function startPlayerWatch() {
     if (!getState().canBorrow || playerWatchTimer || typeof setInterval === 'undefined') return;
-    if (!isBangumiPage() && !nanoVal) return;
+    if (!shouldHookPlayer()) return;
     const cur = currentPlayer();
     if (cur && cur.__biliVipPlayerHooked) return;
     let tries = 0;
@@ -198,8 +201,8 @@ export function createNanoController(getState) {
         return;
       }
       const p = currentPlayer();
-      if (p && hookPlayerRef) {
-        const hooked = hookPlayerRef(p);
+      if (p && shouldHookPlayer()) {
+        const hooked = hookPlayer(p);
         if (p === playerVal) playerVal = hooked;
         if (hooked && hooked.__biliVipPlayerHooked) {
           stopPlayerWatch();
@@ -309,7 +312,6 @@ export function createNanoController(getState) {
     const st = getState();
     if (st.patchVip) watchVipPrompt();
 
-    hookPlayerRef = hookPlayer;
     if (playerVal) playerVal = hookPlayer(playerVal);
     if (createdPlayerVal && createdPlayerVal !== playerVal) hookPlayer(createdPlayerVal);
     if (st.canBorrow) startPlayerWatch();
@@ -357,7 +359,7 @@ export function createNanoController(getState) {
         },
         set(v) {
           if (v && getState().hidePlayinfo) wrapUpdateRequestConfig(v);
-          playerVal = hookPlayerRef ? hookPlayerRef(v) : v;
+          playerVal = shouldHookPlayer() ? hookPlayer(v) : v;
         }
       });
     } catch (e) {}
@@ -368,17 +370,18 @@ export function createNanoController(getState) {
     const st = getState();
     if (st.patchVip) {
       ensureVipCss();
-      if (isBangumiPage() || nanoVal) watchVipPrompt();
+      if (shouldHookPlayer()) watchVipPrompt();
     } else {
       removeVipCss();
       disconnectVipPrompt();
     }
     if (st.canBorrow) {
       const curPlayer = currentPlayer();
-      if (curPlayer && hookPlayerRef) {
-        playerVal = hookPlayerRef(curPlayer);
+      if (curPlayer && shouldHookPlayer()) {
+        const hooked = hookPlayer(curPlayer);
+        if (curPlayer === playerVal) playerVal = hooked;
       }
-      if (isBangumiPage() || nanoVal) startPlayerWatch();
+      if (shouldHookPlayer()) startPlayerWatch();
     } else {
       stopPlayerWatch();
     }

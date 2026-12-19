@@ -52,6 +52,7 @@ export function patchVipFlags(root, maxDepth = 12) {
     if (o.real_vip === false) o.real_vip = true;
     if (o.play_detail === 'PLAY_PREVIEW' || o.play_detail === 'PLAY_NONE') o.play_detail = 'PLAY_WHOLE';
     if (typeof o.pay_check === 'number' && o.pay_check !== 1) o.pay_check = 1;
+    if (typeof o.vipDueDate === 'number' && o.vipDueDate < 4102444800000) o.vipDueDate = 4102444800000;
     if (o.play_video_type !== undefined || o.video_info || o.view_info) {
       o.play_video_type = 'whole';
     }

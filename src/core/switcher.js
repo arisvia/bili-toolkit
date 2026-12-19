@@ -7,7 +7,9 @@
  *   · 探测身份 → 结果写回池子，同时镜像回旧版键
  * 这层就是把这些不漏。
  */
+import { IDENTITY_COOKIE_KEYS } from '../config.js';
 import { sanitizeCookie, validateCookie, parseCookie } from './cookie.js';
+import { parseCookieText, joinCookie } from './cookie-parse.js';
 import { TEXT } from './text.js';
 import { log } from './log.js';
 import { store } from './store.js';
@@ -22,7 +24,6 @@ import {
   ensureMixinKey,
   syncLegacyMirror,
   identifyBrowserAccount,
-  readBrowserCookie,
   getEffectiveCookie,
   getBCsrf,
   hasCookie,
@@ -32,6 +33,8 @@ import {
 import {
   addAccount,
   removeAccount,
+  dedupeAccountByMid,
+  syncActiveByMid,
   renameAccount,
   setActiveId,
   setBorrowId,
@@ -48,7 +51,8 @@ import {
   staleKeysFor,
   presentIdentityKeys,
   canWriteCookies,
-  clearBrowserIdentityCookies
+  clearBrowserIdentityCookies,
+  readBrowserIdentityCookies
 } from './browser-cookie.js';
 
 const PROGRESS_STORAGE_KEY = '__bili_vip_resume_progress__';
@@ -103,11 +107,62 @@ export function restorePlaybackProgress() {
 }
 
 const BROWSER_ID_TTL_MS = 30 * 1000;
-let browserWhoCache = { at: 0, who: { mid: '', uname: '', vipStatus: 0 } };
+const EMPTY_WHO = { mid: '', uname: '', face: '', vipStatus: 0, vipType: 0, vipDueDate: 0 };
+let browserWhoCache = { at: 0, cookieMid: '', who: { ...EMPTY_WHO } };
+let browserWhoGen = 0;
+let overviewAsyncInflight = null;
+
+/** 读取浏览器 document.cookie 中当前的 DedeUserID */
+export function readCookieMid() {
+  if (typeof document === 'undefined') return '';
+  try {
+    return parseCookie(document.cookie || '').DedeUserID || '';
+  } catch {
+    return '';
+  }
+}
 
 export function invalidateBrowserWho() {
-  browserWhoCache = { at: 0, who: { mid: '', uname: '', vipStatus: 0 } };
+  browserWhoGen++;
+  overviewAsyncInflight = null;
+  browserWhoCache = { at: 0, cookieMid: '', who: { ...EMPTY_WHO } };
 }
+
+/**
+ * 统一解析各种粘贴格式（Chrome JSON、DevTools 12 列 TSV、含 JSON 值的 Cookie 字符串、多行键值），
+ * 避免快速点保存或菜单剪贴板导入绕过面板防抖解析而失败。
+ */
+function normalizeCookieInput(rawInput) {
+  const raw = String(rawInput || '').trim();
+  if (!raw) return '';
+  const isJsonOrTsv = raw[0] === '[' || raw[0] === '{' || raw.includes('\t');
+  const prepared = isJsonOrTsv ? raw : raw.replace(/\r?\n/g, '; ');
+  const { fields } = parseCookieText(prepared);
+  const keys = Object.keys(fields);
+  if (keys.length) return sanitizeCookie(joinCookie(fields, keys));
+  return sanitizeCookie(raw);
+}
+
+/**
+ * 启动期同步对齐：按 document.cookie 的 DedeUserID 立刻同步 activeId，
+ * 避免 document-start 首屏取流在异步 nav 返回之前沿用过期的 activeId。
+ */
+export function syncActiveFromCookie() {
+  const mid = readCookieMid();
+  if (!mid) return { changed: false, borrowChanged: false };
+  const borrowBefore = borrowAccountId();
+  const res = syncActiveByMid(mid);
+  if (!res.changed) return { changed: false, borrowChanged: false };
+  const borrowAfter = borrowAccountId();
+  const borrowChanged = borrowAfter !== borrowBefore;
+  if (borrowChanged) {
+    resetCache();
+    pushConfig(liveConfig());
+    syncLegacyMirror();
+  }
+  return { changed: true, borrowChanged, account: res.account };
+}
+
 /** 换借用源 / 换账号后，播放器侧的缓存与签名必须一起失效 */
 function afterSwitch() {
   resetCache();
@@ -127,7 +182,7 @@ function afterSwitch() {
  * @returns {Promise<{ok:boolean, reason:string, account?:object, saved:boolean, isNew:boolean}>}
  */
 export async function saveAccount(cookieInput, opts = {}) {
-  const cookie = sanitizeCookie(cookieInput);
+  const cookie = normalizeCookieInput(cookieInput);
   if (!cookie) return { ok: false, reason: 'empty', saved: false, isNew: false };
 
   const check = validateCookie(cookie);
@@ -141,10 +196,13 @@ export async function saveAccount(cookieInput, opts = {}) {
 
   invalidateMixinKey();
   const r = await probeIdentity(cookie, { adopt: false });
+  let mergedDup = false;
   if (r.ok) {
     markProbed(added.id, r.account);
+    mergedDup = dedupeAccountByMid(added.id);
     if (opts.label) renameAccount(added.id, opts.label);
   }
+  invalidateBrowserWho();
   syncLegacyMirror();
   afterSwitch();
   return {
@@ -152,7 +210,7 @@ export async function saveAccount(cookieInput, opts = {}) {
     reason: r.reason,
     account: r.account,
     saved: true,
-    isNew: added.isNew,
+    isNew: added.isNew && !mergedDup,
     id: added.id,
     strategy: r.strategy,
     aAccount: r.aAccount
@@ -161,7 +219,7 @@ export async function saveAccount(cookieInput, opts = {}) {
 
 /** 仅验证，不保存（面板上的「仅验证」按钮） */
 export async function testAccount(cookieInput) {
-  const cookie = sanitizeCookie(cookieInput);
+  const cookie = normalizeCookieInput(cookieInput);
   if (!cookie) return { ok: false, reason: 'empty' };
   const check = validateCookie(cookie);
   if (!check.ok) return { ok: false, reason: 'incomplete', problems: check.problems };
@@ -354,11 +412,30 @@ export async function switchLoginTo(id) {
   if (!tgt.bili_jct && !tgt['bili-jct']) {
     return { ok: false, reason: TEXT.notify.noCsrfWrite, needReload: false, stale: [], written: [] };
   }
+  // 关键自愈：如果 target.cookie 缺少 DedeUserID，但 target.mid 已知，
+  // 必须自动补齐 DedeUserID，否则切号后浏览器 document.cookie 里没有 uid，B 站前端认不出人！
+  let cookieToApply = target.cookie;
+  const parsed = parseCookie(cookieToApply);
+  if (!parsed.DedeUserID && target.mid) {
+    cookieToApply = `${cookieToApply}; DedeUserID=${target.mid}`;
+  }
+
   const who = browserWhoCache.who;
-  const isAlreadyInBrowser = !!who.mid && who.mid === target.mid;
+  const curCookieMid = readCookieMid();
+  const cacheStillValid = !(browserWhoCache.at > 0 && browserWhoCache.cookieMid && !curCookieMid);
+  let isAlreadyInBrowser = curCookieMid
+    ? curCookieMid === target.mid
+    : cacheStillValid && !!who.mid && who.mid === target.mid;
+  if (isAlreadyInBrowser && parsed.SESSDATA) {
+    // 同一 mid 但池内已刷新了新 SESSDATA（例如重新扫码/粘贴新凭证）时，走完整切换流程以清理旧字段并刷新
+    const bc = await readBrowserIdentityCookies();
+    if (bc.hasSessdata && bc.fields.SESSDATA !== parsed.SESSDATA) {
+      isAlreadyInBrowser = false;
+    }
+  }
   if (target.id === activeAccount()?.id && hasCookie() && isAlreadyInBrowser) {
     // 已经是当前身份且浏览器也确实是它，重新写一遍修复 Cookie，不必刷新
-    const already = await applyAccount(target.cookie, []);
+    const already = await applyAccount(cookieToApply, []);
     return {
       ok: already.ok,
       reason: already.ok ? TEXT.notify.switchAlready : already.reason,
@@ -366,14 +443,6 @@ export async function switchLoginTo(id) {
       stale: [],
       written: already.written
     };
-  }
-
-  // 关键自愈：如果 target.cookie 缺少 DedeUserID，但 target.mid 已知，
-  // 必须自动补齐 DedeUserID，否则切号后浏览器 document.cookie 里没有 uid，B 站前端认不出人！
-  let cookieToApply = target.cookie;
-  const parsed = parseCookie(cookieToApply);
-  if (!parsed.DedeUserID && target.mid) {
-    cookieToApply = `${cookieToApply}; DedeUserID=${target.mid}`;
   }
   // 切换前「已知存在」的字段：优先用当前登录账号记录（而非借用源）＋ 页面 document.cookie，
   // 避免「当前登录 A、借用 B」切到 C 时漏删 A 独有的 sid 等字段。
@@ -420,7 +489,9 @@ export async function softLogout() {
       reason: result.reason || 'failed'
     };
   }
-  browserWhoCache = { at: Date.now(), who: { mid: '', uname: '', vipStatus: 0 } };
+  browserWhoGen++;
+  overviewAsyncInflight = null;
+  browserWhoCache = { at: Date.now(), cookieMid: '', who: { ...EMPTY_WHO } };
   afterSwitch();
   syncLegacyMirror();
   log.info(TEXT.notify.softLogoutCleaned, result.removed);
@@ -443,6 +514,7 @@ export function forgetAccount(id) {
   const wasBorrow = borrowAccountId() === id;
   const r = removeAccount(id);
   if (!r.ok) return r;
+  invalidateBrowserWho();
   afterSwitch();
   syncLegacyMirror();
   return { ok: true, reason: '', wasBorrow };
@@ -452,19 +524,17 @@ export function forgetAccount(id) {
  * 面板用的只读视图
  * ------------------------------------------------------------------ */
 
-/**
- * 汇总面板需要的全部信息。
- * 放在一处是为了让「界面显示的」与「代理实际用的」必然同源 ——
- * 分别算两次迟早会出现界面说 A、请求发 B 的情况。
- */
-export function overview() {
+function buildOverview(overrideBrowserMid) {
   const accounts = list();
   const active = activeAccount();
   const borrow = resolveBorrow();
   const borrowAcc = borrow.account;
-  const cookieMid =
-    typeof document !== 'undefined' ? parseCookie(document.cookie || '').DedeUserID || '' : '';
-  const currentBrowserMid = cookieMid || browserWhoCache.who.mid || '';
+  const cookieMid = readCookieMid();
+  const cacheStillValid = !(browserWhoCache.at > 0 && browserWhoCache.cookieMid && !cookieMid);
+  const currentBrowserMid =
+    overrideBrowserMid !== undefined
+      ? String(overrideBrowserMid || '')
+      : cookieMid || (cacheStillValid ? browserWhoCache.who.mid : '') || '';
   const rows = accounts.map((a) => ({
     id: a.id,
     label: a.label,
@@ -495,90 +565,162 @@ export function overview() {
 }
 
 /**
+ * 汇总面板需要的全部信息。
+ * 放在一处是为了让「界面显示的」与「代理实际用的」必然同源 ——
+ * 分别算两次迟早会出现界面说 A、请求发 B 的情况。
+ */
+export function overview() {
+  return buildOverview(undefined);
+}
+
+/**
+ * 若浏览器可读出与池内同 mid 账号的新鲜身份 Cookie（如官网重新登录或补齐 csrf/sid），
+ * 自动把新凭据与最新身份回刷进池子，实现「浏览器已登录 → 池子」同步。
+ */
+function syncBrowserCredsIntoPool(acc, who, bc) {
+  if (!acc || !who.mid) return { updated: false, id: acc ? acc.id : '' };
+  const stored = parseCookie(acc.cookie);
+  let targetId = acc.id;
+  let changed = false;
+
+  const canSyncCookie =
+    bc &&
+    bc.hasSessdata &&
+    bc.fields &&
+    (!bc.fields.DedeUserID || String(bc.fields.DedeUserID) === String(who.mid));
+
+  if (canSyncCookie) {
+    const sessChanged = bc.fields.SESSDATA !== stored.SESSDATA;
+    const wouldDropCsrf = sessChanged && !bc.fields.bili_jct && !!stored.bili_jct && !acc.invalid;
+    const fieldImproved = IDENTITY_COOKIE_KEYS.some((k) => bc.fields[k] && bc.fields[k] !== stored[k]);
+    if (!wouldDropCsrf && (sessChanged || fieldImproved)) {
+      // SESSDATA 换新时绝不沿用旧会话的 bili_jct / sid；相同 SESSDATA 时保留池内已有字段并补齐缺失项
+      const merged = sessChanged ? { ...bc.fields } : { ...stored, ...bc.fields };
+      if (!merged.DedeUserID) merged.DedeUserID = String(who.mid);
+      const nextCookie = IDENTITY_COOKIE_KEYS.filter((k) => merged[k])
+        .map((k) => `${k}=${merged[k]}`)
+        .join('; ');
+      const res = addAccount(nextCookie, {
+        mid: who.mid,
+        uname: who.uname,
+        face: who.face,
+        vipStatus: who.vipStatus,
+        vipType: who.vipType,
+        vipDueDate: who.vipDueDate
+      });
+      if (res.ok) {
+        targetId = res.id;
+        markProbed(res.id, who);
+        changed = true;
+      }
+    } else if (!sessChanged && acc.invalid) {
+      // 同一份 SESSDATA 刚经 nav 证实已登录，清除失效标记
+      markProbed(acc.id, who);
+      changed = true;
+    }
+  }
+
+  if (!changed && !acc.invalid) {
+    // 即使拿不到 HttpOnly SESSDATA，也在档案/会员状态确有变化时同步，且完全一致时零写入
+    const unameDiff = !!who.uname && who.uname !== acc.uname;
+    const faceDiff = !!who.face && who.face !== acc.face;
+    const vipDiff = (who.vipStatus === 1 ? 1 : 0) !== (acc.vipStatus === 1 ? 1 : 0);
+    const vipTypeDiff = Number(who.vipType) > 0 && Number(who.vipType) !== Number(acc.vipType || 0);
+    const vipDueDiff = Number(who.vipDueDate) > 0 && Number(who.vipDueDate) !== Number(acc.vipDueDate || 0);
+    if (unameDiff || faceDiff || vipDiff || vipTypeDiff || vipDueDiff) {
+      markProbed(acc.id, who);
+      changed = true;
+    }
+  }
+
+  return { updated: changed, id: targetId };
+}
+
+/**
  * 异步版：额外识别「浏览器当前登录的是谁」，以及它与池子的关系。
  *
  * 与 overview 分开是因为它要发一次 nav 请求，而 overview 是渲染列表时的同步入口 ——
  * 不能让列表渲染被网络延迟拖住。
- *
- * 关键区分（面板文案也是这么写的）：
- *   · 脚本能知道当前是谁（nav 会返回）
- *   · 脚本拿不到当前的 SESSDATA（HttpOnly）
- * 所以 `inPool` 命中时可以直接复用池里那份凭证；没命中时只能提示去 DevTools 复制，
- * 绝不能假装「已自动导入」。
  */
-export async function overviewAsync() {
-  const o = overview();
-  if (Date.now() - browserWhoCache.at > BROWSER_ID_TTL_MS) {
-    browserWhoCache = { at: Date.now(), who: await identifyBrowserAccount() };
+export function overviewAsync() {
+  if (overviewAsyncInflight) return overviewAsyncInflight;
+  const p = runOverviewAsync().finally(() => {
+    if (overviewAsyncInflight === p) overviewAsyncInflight = null;
+  });
+  overviewAsyncInflight = p;
+  return p;
+}
+
+async function runOverviewAsync() {
+  const myGen = browserWhoGen;
+  const cookieMidBefore = readCookieMid();
+  const cookieChanged = browserWhoCache.at > 0 && cookieMidBefore !== browserWhoCache.cookieMid;
+  if (Date.now() - browserWhoCache.at > BROWSER_ID_TTL_MS || cookieChanged) {
+    const fetched = await identifyBrowserAccount();
+    if (myGen !== browserWhoGen) {
+      return overviewAsyncAfterSync(
+        { ...EMPTY_WHO, mid: readCookieMid() },
+        await readBrowserIdentityCookies()
+      );
+    }
+    browserWhoCache = { at: Date.now(), cookieMid: readCookieMid(), who: fetched };
   }
   const who = browserWhoCache.who;
-  let row = who.mid ? o.rows.find((r) => r.mid && r.mid === who.mid) : null;
+  const bc = await readBrowserIdentityCookies();
+  if (myGen !== browserWhoGen) {
+    return overviewAsyncAfterSync({ ...EMPTY_WHO, mid: readCookieMid() }, bc);
+  }
+  const o = buildOverview(who.mid);
+  const acc = who.mid ? list().find((a) => a.mid && a.mid === who.mid) : null;
 
   /*
-   * activeId 跟到浏览器登录态。**只在登录的号能在池里命中时**回写。
+   * activeId 与浏览器登录态双向对齐。**只在登录的号能在池里命中时**回写。
    *
    * 登录的号不在池里时**刻意不清空** activeId：resolveBorrow() 靠它决定借用链，
    * 清空会让借用源消失并误报「账号池为空」；此时 browserMismatch 已如实告知界面。
    * 登出同样不动池子记录。
    */
-  if (who.mid && row && o.activeId !== row.id) {
-    /*
-     * browserWhoCache 是每页各自、TTL 30s 的。写之前用 Cookie 核对此刻的 mid ——
-     * 否则两个标签页会来回覆盖 activeId，并反复清空播放缓存。
-     */
-    const cookieMidNow =
-      typeof document !== 'undefined' ? parseCookie(document.cookie || '').DedeUserID || '' : '';
+  if (who.mid && acc) {
+    const cookieMidNow = readCookieMid();
     if (cookieMidNow && cookieMidNow !== who.mid) {
       /*
-       * who 已过期，不能再拿它组装视图：overviewAsyncAfterSync 会用它覆盖
-       * browserMid，把旧号标成「登录中」。昵称/头像留空，下一轮 nav 补。
+       * browserWhoCache / nav 响应已落后于此刻浏览器 Cookie（典型为两标签页切换）。
+       * 绝不回写旧号，并直接用此刻的 cookieMid 组装内部一致的视图。
        */
       invalidateBrowserWho();
-      return overviewAsyncAfterSync(
-        { mid: cookieMidNow, uname: '', face: '', vipStatus: 0 },
-        readBrowserCookie()
-      );
+      return overviewAsyncAfterSync({ ...EMPTY_WHO, mid: cookieMidNow }, bc);
     }
-    /*
-     * 借用源真的变了才清缓存：缓存里可能还留着旧借用源的播放地址；
-     * 只同步标记不该让正在播放的视频重新取流。
-     */
-    const borrowBefore = o.borrowId;
-    setActiveId(row.id);
-    const borrowAfter = overview().borrowId;
-    if (borrowAfter !== borrowBefore) {
-      resetCache();
-      pushConfig(liveConfig());
+
+    const borrowBeforeId = o.borrowId;
+    const borrowBeforeCookie = borrowCookie();
+
+    const syncedCred = syncBrowserCredsIntoPool(acc, who, bc);
+    const targetId = syncedCred.id || acc.id;
+    const curActive = activeAccount();
+    const activeChanged = !curActive || curActive.id !== targetId;
+    if (activeChanged) {
+      setActiveId(targetId);
+      log.info(TEXT.startup.activeSynced, who.uname || who.mid, TEXT.startup.activeSyncedInPool);
     }
-    log.info(TEXT.startup.activeSynced, who.uname || who.mid, TEXT.startup.activeSyncedInPool);
-    // 重新取视图，保证返回值与存储一致（界面与代理必须同源）
-    return overviewAsyncAfterSync(who, readBrowserCookie());
+
+    if (syncedCred.updated || activeChanged) {
+      const borrowAfterId = borrowAccountId();
+      const borrowAfterCookie = borrowCookie();
+      if (borrowAfterId !== borrowBeforeId || borrowAfterCookie !== borrowBeforeCookie) {
+        resetCache();
+        pushConfig(liveConfig());
+        syncLegacyMirror();
+      }
+    }
+    return overviewAsyncAfterSync(who, bc);
   }
 
-  // 能否一键导入取决于此刻 document.cookie 里有没有 SESSDATA，运行时探测
-  const bc = readBrowserCookie();
-
-  return Object.assign(o, {
-    browserMid: who.mid,
-    browserUname: who.uname,
-    browserFace: who.face || '',
-    browserVip: who.vipStatus === 1,
-    /** 当前登录的号在池子里 —— 凭证现成，可以直接借用，不必再复制 */
-    inPool: !!row,
-    inPoolId: row ? row.id : '',
-    inPoolBorrow: !!row && row.id === o.borrowId,
-    /** 当前号不在池中，但脚本读得到它的 Cookie → 可以一键导入 */
-    canAutoImport: !!who.mid && !row && bc.hasSessdata,
-    /** 读不到凭证 → 只能走 DevTools（界面必须如实说明，不能假装能自动导入） */
-    needsManualCopy: !!who.mid && !row && !bc.hasSessdata,
-    /** 池里记录的当前身份与浏览器真实状态对不上 —— 回写后这里恒为 false */
-    browserMismatch: !!who.mid && !!o.activeId && !row
-  });
+  return overviewAsyncAfterSync(who, bc);
 }
 
-/** 回写 activeId 之后重新组装视图（避免递归，且保证读到的是刚写完的值） */
+/** 回写同步之后重新组装视图（避免递归，且保证 rows[].isActive 与 browserMid 内部完全一致） */
 function overviewAsyncAfterSync(who, bc) {
-  const o = overview();
+  const o = buildOverview(who.mid);
   const row = who.mid ? o.rows.find((r) => r.mid && r.mid === who.mid) : null;
   return Object.assign(o, {
     browserMid: who.mid,
@@ -597,14 +739,13 @@ function overviewAsyncAfterSync(who, bc) {
 /**
  * 一键把当前登录的号收进池子。
  *
- * 只在 `readBrowserCookie().hasSessdata` 为真时才可能成功 —— 读不到就明确
- * 返回 needManualCopy，**绝不用别的东西凑一个假 Cookie**（比如拿 A 的 device
- * 字段拼一个空壳，那会在切号时把用户踢下线）。
+ * 优先走 GM.cookie.list + document.cookie 组合读取；读不到 SESSDATA 时明确
+ * 返回 needManualCopy，**绝不用别的东西凑一个假 Cookie**。
  *
  * @returns {Promise<{ok:boolean, reason:string, account?:object, isNew?:boolean}>}
  */
 export async function importBrowserAccount() {
-  const bc = readBrowserCookie();
+  const bc = await readBrowserIdentityCookies();
   if (!bc.hasSessdata) return { ok: false, reason: 'needManualCopy' };
 
   // 探测走 addAccount 的常规路径：入池 → 探 nav → 回写昵称与会员状态
@@ -644,6 +785,9 @@ export async function saveAndApplyScannedAccount(cookieString) {
 
 /** 导出账号池与设置为口令加密的 JSON 文本 */
 export async function exportEncryptedBackup(password) {
+  const active = activeAccount();
+  const o = buildOverview(undefined);
+  const lockedBorrow = o.borrowMode === 'manual' ? byId(o.borrowId) : null;
   const accounts = list().map((a) => ({
     cookie: a.cookie,
     label: a.label,
@@ -658,6 +802,10 @@ export async function exportEncryptedBackup(password) {
   const payload = {
     exportedAt: Date.now(),
     accounts,
+    activeId: active ? active.id : '',
+    activeMid: active ? active.mid || '' : '',
+    borrowId: lockedBorrow ? lockedBorrow.id : '',
+    borrowMid: lockedBorrow ? lockedBorrow.mid || '' : '',
     settings: {
       enabled: store.isEnabled(),
       borrowScope: store.getBorrowScope(),
@@ -678,26 +826,42 @@ export async function exportEncryptedBackup(password) {
   return { ok: true, count: accounts.length, text };
 }
 
-/** 解密并安全合并导入账号池（不覆盖已有账号，保留自定义备注） */
+/** 解密并安全合并导入账号池（保留自定义备注与手动借用锁定） */
 export async function importEncryptedBackup(rawText, password, opts = {}) {
   const payload = await decryptBackup(rawText, password);
   let added = 0;
   let updated = 0;
+  const currentList = list();
   for (const item of payload.accounts) {
     if (!item || typeof item.cookie !== 'string') continue;
+    const clean = sanitizeCookie(item.cookie);
+    const sameExisting = currentList.find((a) => a.cookie === clean);
+    const keepLocalMeta = sameExisting && Number(sameExisting.checkedAt || 0) > Number(item.checkedAt || 0);
     const res = addAccount(item.cookie, {
       label: item.label || '',
       mid: item.mid || '',
       uname: item.uname || '',
       face: item.face || '',
-      vipStatus: item.vipStatus || 0,
-      vipType: item.vipType || 0,
-      vipDueDate: item.vipDueDate || 0,
-      checkedAt: item.checkedAt || 0
+      vipStatus: keepLocalMeta ? undefined : item.vipStatus || 0,
+      vipType: keepLocalMeta ? undefined : item.vipType || 0,
+      vipDueDate: keepLocalMeta ? undefined : item.vipDueDate || 0
     });
     if (!res.ok) continue;
     if (res.isNew) added++;
     else updated++;
+  }
+  const merged = list();
+  if (payload.borrowId || payload.borrowMid) {
+    const hitBorrow =
+      (payload.borrowId && merged.find((a) => a.id === payload.borrowId)) ||
+      (payload.borrowMid && merged.find((a) => a.mid && a.mid === String(payload.borrowMid)));
+    if (hitBorrow) setBorrowId(hitBorrow.id);
+  }
+  if (opts.applySettings && (payload.activeId || payload.activeMid)) {
+    const hitActive =
+      (payload.activeId && merged.find((a) => a.id === payload.activeId)) ||
+      (payload.activeMid && merged.find((a) => a.mid && a.mid === String(payload.activeMid)));
+    if (hitActive) setActiveId(hitActive.id);
   }
   if (opts.applySettings && payload.settings && typeof payload.settings === 'object') {
     const s = payload.settings;

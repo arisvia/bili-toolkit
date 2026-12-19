@@ -20,7 +20,7 @@ import { log } from './log.js';
 import {
   borrowCookie,
   borrowAccountId,
-  activeAccount,
+  resolveBorrow,
   byId,
   markProbed,
   needsProbe,
@@ -81,7 +81,8 @@ export function fingerprint() {
 let mixinKeyPromise = null;
 
 function today() {
-  return new Date().toISOString().slice(0, 10);
+  // B 站 WBI 密钥按北京时间（UTC+8）零点轮换；用 UTC 会在北京时间 00:00~08:00 沿用前一天过期密钥
+  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
 /**
@@ -103,23 +104,41 @@ export function ensureMixinKey() {
 
   if (mixinKeyPromise) return mixinKeyPromise;
 
+  const effCookie = getEffectiveCookie();
+  const strategyIdx = Math.max(0, store.getStrategy());
+  const tryAnonNav = () =>
+    httpRequest({
+      method: 'GET',
+      url: NAV_URL,
+      headers: { Referer: 'https://www.bilibili.com/' },
+      timeout: 8000,
+      anonymous: true
+    })
+      .then((res) => {
+        const keys = res.ok ? extractWbiKeys(parseJsonSafe(res.text)) : null;
+        if (keys) return saveKeys(keys, 'nav-anon');
+        return fetchWbiImgEndpoint();
+      })
+      .catch(() => fetchWbiImgEndpoint());
+
   mixinKeyPromise = httpRequest({
     method: 'GET',
     url: NAV_URL,
     headers: { Referer: 'https://www.bilibili.com/' },
     timeout: 10000,
-    cookie: getEffectiveCookie() || undefined
+    cookie: effCookie || undefined,
+    strategyIdx
   })
     .then((res) => {
       const json = parseJsonSafe(res.text);
       const keys = json && extractWbiKeys(json);
       if (keys) return saveKeys(keys, 'nav');
-      log.warn('nav 未取到 wbi 密钥，尝试旧端点兜底');
-      return fetchWbiImgEndpoint();
+      log.warn('nav 未取到 wbi 密钥，尝试匿名 nav 兜底');
+      return tryAnonNav();
     })
     .catch((e) => {
       log.warn('获取 wbi 密钥异常：', e && e.message);
-      return fetchWbiImgEndpoint();
+      return tryAnonNav();
     })
     .finally(() => {
       mixinKeyPromise = null;
@@ -141,7 +160,8 @@ async function fetchWbiImgEndpoint() {
     url: WBI_URL,
     headers: { Referer: 'https://www.bilibili.com/' },
     timeout: 8000,
-    cookie: getEffectiveCookie() || undefined
+    cookie: getEffectiveCookie() || undefined,
+    strategyIdx: Math.max(0, store.getStrategy())
   });
   const keys = extractWbiKeys(parseJsonSafe(res.text));
   if (!keys) {
@@ -160,8 +180,11 @@ async function fetchWbiImgEndpoint() {
 // 这里原本有个 mixinKeyStatus()（「面板提示画质为什么没升级」用）。
 // 它从没被调用过 —— 面板后来改成在日志与诊断里直接报 wbi 相关的回退，不走这个函数。留着只是个没接线的承诺。
 
-/** 强制下次重新拉取（用户点了「重新探测」） */
+let sessionStrategyFallback = -1;
+
+/** 强制下次重新拉取（用户点了「重新探测」或切换借用源） */
 export function invalidateMixinKey() {
+  sessionStrategyFallback = -1;
   store.setMixinKey(null);
 }
 
@@ -256,8 +279,8 @@ export async function probeIdentity(cookie, opts = {}) {
         markProbed(added.id, account);
         account.id = added.id;
       }
+      mirrorLegacy(raw, account, isSameAsBrowser ? store.getStrategy() : i);
     }
-    mirrorLegacy(raw, account, isSameAsBrowser ? store.getStrategy() : i);
 
     log.info(
       '账号验证通过：',
@@ -278,7 +301,6 @@ export async function probeIdentity(cookie, opts = {}) {
     };
   }
 
-  invalidateMixinKey();
   if (sawALeak) {
     return {
       ok: false,
@@ -309,11 +331,16 @@ function mirrorLegacy(cookie, account, strategy) {
   store.setStrategy(strategy);
 }
 
-/** 镜像当前借用源到旧版键（不加账号时也保持同步） */
+/** 镜像当前借用源到旧版键（空池时一并清空，避免下次启动误从旧键复活已删除账号） */
 export function syncLegacyMirror() {
-  const acc = activeAccount();
-  const cookie = borrowCookie();
-  if (!acc || !cookie) return;
+  const b = resolveBorrow();
+  const acc = b.account;
+  const cookie = acc ? acc.cookie : '';
+  if (!acc || !cookie) {
+    store.setLegacyCookie('');
+    store.setLegacyAccount(null);
+    return;
+  }
   store.setLegacyCookie(cookie);
   store.setLegacyAccount({ ...acc, at: Date.now(), strategy: store.getStrategy() });
 }
@@ -360,7 +387,7 @@ function browserSessdata() {
  * 实际用处：当前登录的号若**已经在池子里**，凭证现成，不必再复制一遍；
  * 若不在，就必须如实告诉用户得去复制 —— 不能假装能自动导入。
  *
- * @returns {Promise<{mid:string, uname:string, vipStatus:number}>} 未登录时 mid 为空
+ * @returns {Promise<{mid:string, uname:string, face:string, vipStatus:number, vipType:number, vipDueDate:number}>} 未登录时 mid 为空
  */
 export async function identifyBrowserAccount() {
   try {
@@ -371,12 +398,19 @@ export async function identifyBrowserAccount() {
       headers: { Referer: 'https://www.bilibili.com/' },
       timeout: 8000
     });
-    if (!res.ok) return { mid: '', uname: '', vipStatus: 0 };
+    if (!res.ok) return { mid: '', uname: '', face: '', vipStatus: 0, vipType: 0, vipDueDate: 0 };
     const a = extractMidFromNav(res.text);
     const vip = extractVipFromNav(res.text);
-    return { mid: a.mid, uname: a.uname, face: a.face || '', vipStatus: vip.vipStatus };
+    return {
+      mid: a.mid,
+      uname: a.uname,
+      face: a.face || '',
+      vipStatus: vip.vipStatus,
+      vipType: vip.vipType,
+      vipDueDate: vip.vipDueDate || 0
+    };
   } catch (e) {
-    return { mid: '', uname: '', vipStatus: 0 };
+    return { mid: '', uname: '', face: '', vipStatus: 0, vipType: 0, vipDueDate: 0 };
   }
 }
 
@@ -404,9 +438,16 @@ export async function probeAccount(id) {
 export async function resolveStrategy() {
   const saved = store.getStrategy();
   if (saved >= 0 && saved < STRATEGIES.length) return saved;
+  if (sessionStrategyFallback >= 0 && sessionStrategyFallback < STRATEGIES.length) {
+    return sessionStrategyFallback;
+  }
   if (!hasCookie()) return 0;
   const probe = await probeIdentity(undefined, { adopt: false });
-  return probe.ok ? probe.strategy : Math.max(0, saved);
+  const picked = probe.ok && probe.strategy >= 0 && probe.strategy < STRATEGIES.length ? probe.strategy : 0;
+  // 若待测号恰为当前浏览器号（isSameAsBrowser）导致策略未持久化，本会话内记住回落下标，
+  // 避免每次 playurl 都先发两次 nav 探测。
+  if (probe.ok && store.getStrategy() < 0) sessionStrategyFallback = picked;
+  return picked;
 }
 
 export function strategyLabel(idx) {

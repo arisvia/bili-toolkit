@@ -243,8 +243,14 @@ export function addAccount(cookieInput, meta = {}) {
     addedAt: (existing && existing.addedAt) || Date.now()
   });
 
-  // 如果是同一个账号（同 mid）刷新了新 SESSDATA，清理旧 id 条目并将引用迁移到新 id
-  p.accounts = p.accounts.filter((a) => a.id !== id && (!existing || a.id !== existing.id)).concat([acc]);
+  // 如果是同一个账号（同 mid）刷新了新 SESSDATA，就地替换保持原顺序并将引用迁移到新 id
+  const existingIdx = existing ? p.accounts.findIndex((a) => a.id === existing.id) : -1;
+  if (existingIdx >= 0) {
+    p.accounts[existingIdx] = acc;
+    p.accounts = p.accounts.filter((a, idx) => idx === existingIdx || a.id !== id);
+  } else {
+    p.accounts = p.accounts.filter((a) => a.id !== id).concat([acc]);
+  }
   if (!p.activeId || (existing && p.activeId === existing.id)) p.activeId = id;
   if (existing && p.borrowId === existing.id) p.borrowId = id;
   savePool(p);
@@ -260,7 +266,48 @@ export function removeAccount(id) {
   if (p.activeId === id) p.activeId = p.accounts.length ? p.accounts[0].id : '';
   if (p.borrowId === id) p.borrowId = '';
   savePool(p);
+  if (!p.accounts.length) {
+    // 删掉最后一个账号时一并清空旧版镜像键，否则下次 pool() 会通过 migrateLegacy() 把它复活
+    store.setLegacyCookie('');
+    store.setLegacyAccount(null);
+  }
   return { ok: true, reason: '' };
+}
+
+/**
+ * 合并池内同 mid 的重复条目（典型场景：粘贴无 DedeUserID 的新 SESSDATA，
+ * 入池时尚不知 mid，探完 nav 拿到真实 mid 后需要并掉旧的同人条目）。
+ */
+export function dedupeAccountByMid(keepId) {
+  const p = pool();
+  const keep = p.accounts.find((a) => a.id === keepId);
+  if (!keep || !keep.mid) return false;
+  const dups = p.accounts.filter((a) => a.id !== keepId && a.mid && a.mid === keep.mid);
+  if (!dups.length) return false;
+
+  const dupIds = new Set(dups.map((d) => d.id));
+  if (!keep.label) {
+    const labeled = dups.find((d) => d.label);
+    if (labeled) keep.label = labeled.label;
+  }
+  p.accounts = p.accounts.filter((a) => !dupIds.has(a.id));
+  if (dupIds.has(p.activeId)) p.activeId = keepId;
+  if (dupIds.has(p.borrowId)) p.borrowId = keepId;
+  savePool(p);
+  return true;
+}
+
+/** 按浏览器真实 mid 同步 activeId（仅在池内命中且不一致时写入；池外/未登录绝不清空） */
+export function syncActiveByMid(mid) {
+  const targetMid = String(mid || '');
+  if (!targetMid) return { changed: false, account: null };
+  const p = pool();
+  const hit = p.accounts.find((a) => a.mid && a.mid === targetMid);
+  if (!hit) return { changed: false, account: null };
+  if (p.activeId === hit.id) return { changed: false, account: hit };
+  p.activeId = hit.id;
+  savePool(p);
+  return { changed: true, account: hit };
 }
 
 export function renameAccount(id, label) {

@@ -32,8 +32,12 @@ export function httpRequest(req) {
     headers: Object.assign({}, req.headers || {})
   };
 
+  if (req.anonymous !== undefined) {
+    opts.anonymous = !!req.anonymous;
+  }
+
   if (!useBrowserCookies) {
-    opts.anonymous = req.anonymous === undefined ? s.anonymous : req.anonymous;
+    if (req.anonymous === undefined) opts.anonymous = s.anonymous;
     if (s.useOption) opts.cookie = req.cookie;
     if (s.useHeader) opts.headers.Cookie = req.cookie;
   }

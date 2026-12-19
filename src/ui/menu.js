@@ -6,7 +6,8 @@ import { QUALITY_PRESETS } from '../config.js';
 import { store } from '../core/store.js';
 import { NAME } from '../meta.js';
 import { TEXT } from '../core/text.js';
-import { log } from '../core/log.js';
+import { setDebug } from '../core/log.js';
+import { REGION_MODES } from '../core/region.js';
 import { overview, saveAccount, reprobe, switchLoginTo, useAutoBorrowSource } from '../core/switcher.js';
 import { strategyLabel } from '../core/session.js';
 import { refreshPanel, openPanel, invalidateAfterSettingsChange } from './panel.js';
@@ -59,7 +60,7 @@ async function switchToNextVip() {
     announce(TEXT.notify.switchUnsupportedLong);
     return;
   }
-  const current = o.activeId;
+  const current = (o.rows.find((r) => r.isActive) || {}).id || o.activeId;
   const vips = o.rows.filter((r) => r.vip && r.id !== current);
   const target = vips[0] || o.rows.find((r) => r.id !== current);
   if (!target) {
@@ -109,7 +110,8 @@ export function registerMenus() {
     const next = order[(order.indexOf(store.getRegion()) + 1) % order.length];
     store.setRegion(next);
     invalidateAfterSettingsChange();
-    notify(TEXT.notify.region + next + TEXT.notify.regionTail);
+    const label = (REGION_MODES[next] && REGION_MODES[next].label) || next;
+    notify(TEXT.notify.region + label + TEXT.notify.regionTail);
   });
 
   GM_registerMenuCommand(TEXT.menu.recheck, async () => {
@@ -139,7 +141,7 @@ export function registerMenus() {
   GM_registerMenuCommand(TEXT.menu.debug, () => {
     const next = !store.isDebug();
     store.setDebug(next);
-    log.setDebug(next);
+    setDebug(next);
     refreshPanel();
     notify(TEXT.notify.debug + (next ? TEXT.notify.on : TEXT.notify.off));
   });

@@ -10,7 +10,14 @@ import { QUALITY_PRESETS, LIVE_QN_PRESETS, STRATEGIES, DEFAULTS } from '../confi
 import { store } from './store.js';
 import { resolveEndpoint } from './endpoints.js';
 import { httpRequest, parseJsonSafe } from './transport.js';
-import { ensureMixinKey, getEffectiveCookie, hasCookie, getBCsrf, resolveStrategy } from './session.js';
+import {
+  ensureMixinKey,
+  invalidateMixinKey,
+  getEffectiveCookie,
+  hasCookie,
+  getBCsrf,
+  resolveStrategy
+} from './session.js';
 import { borrowAccountId, markInvalid, byId } from './accounts.js';
 import { signUrl, hasWbiSignature } from './wbi.js';
 import { patchJsonText, scoreCdnUrl, extractVipFromNav, extractMidFromNav } from './patch.js';
@@ -117,18 +124,55 @@ export function summarize(text) {
       }
     }
 
+    // 直播端点（getRoomPlayInfo）结构：data.playurl_info.playurl.stream[].format[].codec[]
+    let liveQuality = null;
+    let liveCodec = null;
+    let liveFormats = [];
+    if (
+      !videoStreams.length &&
+      !durlList.length &&
+      d.playurl_info &&
+      d.playurl_info.playurl &&
+      Array.isArray(d.playurl_info.playurl.stream)
+    ) {
+      for (const stream of d.playurl_info.playurl.stream) {
+        for (const fmt of (stream && stream.format) || []) {
+          for (const c of (fmt && fmt.codec) || []) {
+            if (!c) continue;
+            if (liveQuality === null && c.current_qn !== undefined)
+              liveQuality = Number(c.current_qn) || null;
+            if (!liveFormats.length && Array.isArray(c.accept_qn) && c.accept_qn.length) {
+              liveFormats = c.accept_qn.slice();
+            }
+            if (!liveCodec && c.codec_name) {
+              const cn = String(c.codec_name).toLowerCase();
+              if (cn.includes('av1')) liveCodec = 13;
+              else if (cn.includes('hevc') || cn.includes('h265')) liveCodec = 12;
+              else if (cn.includes('avc') || cn.includes('h264')) liveCodec = 7;
+            }
+            if (!primaryUrl && Array.isArray(c.url_info) && c.url_info[0] && c.url_info[0].host) {
+              primaryUrl = c.url_info[0].host + (c.base_url || '');
+            }
+            if (liveQuality !== null && primaryUrl) break;
+          }
+          if (liveQuality !== null && primaryUrl) break;
+        }
+        if (liveQuality !== null && primaryUrl) break;
+      }
+    }
+
     const cdn = shortCdnHost(primaryUrl);
     return {
-      quality: src.quality !== undefined ? src.quality : null,
+      quality: src.quality !== undefined ? src.quality : liveQuality,
       videoStreams,
       audioStreams: audioStreams.length,
       audioLabel: bestAudioLabel(src.dash),
       cdnHost: cdn.host,
       cdnScore: cdn.score,
-      codec: src.video_codecid || src.codecid || null,
+      codec: src.video_codecid || src.codecid || liveCodec || null,
       kbps: durlKbps,
       durl: durlList.length,
-      formats,
+      formats: formats.length ? formats : liveFormats,
       timelength: src.timelength
     };
   } catch {
@@ -162,8 +206,10 @@ function applyQuality(ep, url) {
   }
   // 服务端把 qn 当作「返回码流的上限」：客户端不主动抬高，就拿不到更高的画质。
   const preset = QUALITY_PRESETS[store.getQuality()] || QUALITY_PRESETS.max;
+  const origFnval = Number(url.searchParams.get('fnval')) || 0;
+  const nextFnval = (origFnval & 16) !== 0 ? origFnval | preset.fnval : preset.fnval;
   url.searchParams.set('qn', String(preset.qn));
-  url.searchParams.set('fnval', String(preset.fnval));
+  url.searchParams.set('fnval', String(nextFnval));
   url.searchParams.set('fnver', '0');
   url.searchParams.set('fourk', String(preset.fourk));
   url.searchParams.set('otype', 'json');
@@ -278,7 +324,8 @@ async function prepare(ep, method, rawUrl, rawBody) {
       log.warn(ep.id, note);
       return {
         url: originalUrl,
-        body: method === 'POST' && rawBody ? injectCsrf(rawBody, csrf) : '',
+        body,
+        originalUrl,
         originalBody,
         upgraded: false,
         signed: false,
@@ -303,13 +350,19 @@ async function prepare(ep, method, rawUrl, rawBody) {
 /* ------------------------------------------------------------------ *
  * 发送（含策略重试）
  * ------------------------------------------------------------------ */
-async function sendWithB(method, url, headers, body) {
+async function sendWithB(method, url, headers, body, deadline) {
   const cookie = getEffectiveCookie();
   const strategy = await resolveStrategy();
   const order = [strategy, ...STRATEGIES.map((_, i) => i).filter((i) => i !== strategy)];
 
   let lastErr = '';
   for (let attempt = 0; attempt < order.length; attempt++) {
+    const remaining = deadline ? deadline - Date.now() : DEFAULTS.timeoutMs;
+    if (remaining <= 500) {
+      lastErr = lastErr || 'deadline-exceeded';
+      break;
+    }
+    const perAttemptTimeout = Math.min(DEFAULTS.timeoutMs, remaining);
     const res = await httpRequest({
       method,
       url,
@@ -317,13 +370,16 @@ async function sendWithB(method, url, headers, body) {
       body,
       cookie,
       strategyIdx: order[attempt],
-      timeout: DEFAULTS.timeoutMs
+      timeout: perAttemptTimeout
     });
     // 有 HTTP 结果就直接交给上层判断业务码；只有纯网络错误才值得换一种发送方式
     if (res.ok || res.text) return res;
     lastErr = res.error || 'http' + res.status;
-    if (attempt < order.length - 1)
+    if (attempt < order.length - 1 && (!deadline || deadline - Date.now() > 1500)) {
       log.warn(`发送方式 ${order[attempt] + 1} 失败（${lastErr}），换下一种重试`);
+    } else if (attempt < order.length - 1) {
+      break;
+    }
   }
   return { ok: false, status: 0, text: '', headersRaw: '', error: lastErr || 'unknown' };
 }
@@ -420,8 +476,10 @@ function isContentRestrictionByMessage(message) {
  *
  * @returns {Promise<{alive:boolean, vip:boolean, reason:string}>}
  */
-async function verifyBorrowAccount(accountId) {
+async function verifyBorrowAccount(accountId, deadline) {
   try {
+    const remaining = deadline ? deadline - Date.now() : 4000;
+    if (remaining <= 800) return { alive: true, vip: true, reason: 'verify-budget-exhausted' };
     const acc = byId(accountId);
     if (!acc || !acc.cookie) return { alive: false, vip: false, reason: 'no-account' };
     const res = await httpRequest({
@@ -429,7 +487,7 @@ async function verifyBorrowAccount(accountId) {
       url: NAV_URL,
       headers: { Referer: 'https://www.bilibili.com/' },
       // 必须远小于钩子的 15s 总预算：failover 最多两轮，两轮各等 10s 就会超时
-      timeout: 4000,
+      timeout: Math.min(4000, remaining),
       cookie: acc.cookie,
       strategyIdx: Math.max(0, store.getStrategy())
     });
@@ -469,7 +527,7 @@ async function verifyBorrowAccount(accountId) {
  * 判定这次业务错误是否应把借用源标为失效。
  * @returns {Promise<boolean>} true = 确认账号失效，可以 markInvalid
  */
-async function shouldMarkAccountInvalid(code, message, accountId) {
+async function shouldMarkAccountInvalid(code, message, accountId, deadline) {
   /*
    * -101 与 -10403 同样可能误杀：浏览器未登录且管理器送不出指定 Cookie 时，
    * 每个代理请求都是匿名发出，服务端回 -101 —— 健康的号会被标失效且不自愈。
@@ -480,7 +538,7 @@ async function shouldMarkAccountInvalid(code, message, accountId) {
     return false;
   }
 
-  const v = await verifyBorrowAccount(accountId);
+  const v = await verifyBorrowAccount(accountId, deadline);
   if (!v.alive || !v.vip) {
     log.warn(`${code} 经 nav 复核确认账号失效（${v.reason}），标记为失效`);
     return true;
@@ -526,27 +584,46 @@ export async function handleProxy(ep, msg) {
   // 就会把上一个账号的播放地址继续供出去最多一个 TTL（默认 120 秒）。
   // 用代际号比对：缓存被清空过就不写，宁可不缓存也不能供错号的响应。
   const myGen = cacheGeneration();
+  const deadline = Date.now() + Math.max(3000, DEFAULTS.timeoutMs - 1000);
 
   const result = await coalesce(key, async () => {
     const headers = buildHeaders(msg.headers, method);
     const triedIds = new Set();
 
     for (let failover = 0; failover < 2; failover++) {
+      if (failover > 0 && deadline - Date.now() < 1500) break;
       const curBorrowId = borrowAccountId();
       if (curBorrowId) triedIds.add(curBorrowId);
 
       const prep = await prepare(ep, method, msg.url, msg.body);
-      let res = await sendWithB(method, prep.url, headers, prep.body);
+      let res = await sendWithB(method, prep.url, headers, prep.body, deadline);
+      let usedOriginalFallback = false;
 
       // 业务错误：签名/参数被拒则退回未抬高参数的原始请求再试一次
       let json = parseJsonSafe(res.text);
-      if (res.ok && json && json.code !== 0 && prep.upgraded && RETRY_ON_ORIGINAL.has(json.code)) {
+      if (
+        res.ok &&
+        json &&
+        json.code !== 0 &&
+        prep.upgraded &&
+        RETRY_ON_ORIGINAL.has(json.code) &&
+        deadline - Date.now() > 1000
+      ) {
+        usedOriginalFallback = true;
+        // -403 可能是跨零点 wbi 密钥轮换导致，立即失效缓存密钥以便下次请求拉新
+        if (json.code === -403 && prep.signed) invalidateMixinKey();
         log.warn(`${ep.id} 参数被拒（code=${json.code}），退回原始参数重试`);
         // 必须连 body 一起退回：POST 端点（/ogv/player/playview、/ogv/player/playurl）是 csrf:true，
         // prepare() 已把 B 的 bili_jct 写进 prep.body。这里若还用 msg.body，
         // 等于把 A 的 csrf 配 B 的 SESSDATA 发出去 —— 服务端必然再拒一次，
         // 重试对最需要它的番剧端点反而永远失败。
-        res = await sendWithB(method, prep.originalUrl, buildHeaders(msg.headers, method), prep.originalBody);
+        res = await sendWithB(
+          method,
+          prep.originalUrl,
+          buildHeaders(msg.headers, method),
+          prep.originalBody,
+          deadline
+        );
         json = parseJsonSafe(res.text);
       }
 
@@ -563,13 +640,13 @@ export async function handleProxy(ep, msg) {
         log.warn(`代理返回业务错误 ${ep.id}：code=${json.code} ${json.message || ''}`);
         // -10403 默认不是「账号坏了」，必须经 nav 复核才允许标失效（见 shouldMarkAccountInvalid）。
         const confirmed = curBorrowId
-          ? await shouldMarkAccountInvalid(json.code, json.message, curBorrowId)
+          ? await shouldMarkAccountInvalid(json.code, json.message, curBorrowId, deadline)
           : false;
         if (confirmed && curBorrowId) {
           markInvalid(curBorrowId, `${json.code} ${json.message || ''}`);
           const nextBorrowId = borrowAccountId();
           // 池内仍有其他可用大会员账号时自动切换重试一次，避免当次播放直接降级
-          if (failover === 0 && nextBorrowId && !triedIds.has(nextBorrowId)) {
+          if (failover === 0 && nextBorrowId && !triedIds.has(nextBorrowId) && deadline - Date.now() > 1500) {
             log.info(`已自动切换至备用账号重试 ${ep.id}`);
             continue;
           }
@@ -585,12 +662,14 @@ export async function handleProxy(ep, msg) {
         cdnMode: store.getCdnMode()
       });
       const summary = summarize(patched);
+      const effectiveUpgraded = prep.upgraded && !usedOriginalFallback;
       stats.proxyOk++;
       stats.lastEndpoint = ep.id;
+      stats.lastError = '';
       setCurrentMedia(ep.id, summary, false);
       recordMediaStreams(ep.id, patched, msg.url);
       log.info(
-        `代理成功 ${ep.id}${prep.upgraded ? '（已抬高画质参数' + (prep.signed ? '并重签 wbi）' : '）') : '（原始参数）'}` +
+        `代理成功 ${ep.id}${effectiveUpgraded ? '（已抬高画质参数' + (prep.signed ? '并重签 wbi）' : '）') : '（原始参数）'}` +
           ` 画质=${summary.quality ?? '-'} 码流=${summary.videoStreams.length} 条` +
           (prep.note ? ` [${prep.note}]` : '')
       );
@@ -600,14 +679,22 @@ export async function handleProxy(ep, msg) {
         statusText: res.statusText || 'OK',
         body: patched,
         headersRaw: res.headersRaw,
-        summary
+        summary,
+        upgraded: effectiveUpgraded,
+        usedOriginalFallback
       };
     }
 
     return { passthrough: true };
   });
 
-  if (key && !result.passthrough && ttl > 0 && myGen === cacheGeneration()) {
+  // 参数被拒后退回的响应绝不缓存；仅因瞬时缺 wbi 密钥未抬高时用 5s 短缓存，避免把低画质锁死 120s
+  const effectiveTtl = result.usedOriginalFallback
+    ? 0
+    : result.upgraded === false
+      ? Math.min(ttl, 5000)
+      : ttl;
+  if (key && !result.passthrough && effectiveTtl > 0 && myGen === cacheGeneration()) {
     cacheSet(
       key,
       {
@@ -617,10 +704,35 @@ export async function handleProxy(ep, msg) {
         headersRaw: result.headersRaw,
         summary: result.summary
       },
-      ttl
+      effectiveTtl
     );
   }
   return result;
+}
+
+/**
+ * 识别「不应改写为 PC 4K DASH」的预览类请求：
+ *   1. B 站首页（www.bilibili.com/）上的卡片悬停预览；
+ *   2. 显式要求 HTML5 / 单文件 durl（platform=html5 或 fnval=1）的请求 —— 强改 fnval=4048 会令响应缺失 durl 导致预览黑屏。
+ */
+export function isPreviewOnlyRequest(ep, rawUrl) {
+  if (!ep || ep.kind === 'live') return false;
+  try {
+    if (
+      typeof location !== 'undefined' &&
+      location.hostname === 'www.bilibili.com' &&
+      (location.pathname === '/' || location.pathname === '/index.html')
+    ) {
+      return true;
+    }
+  } catch {}
+  try {
+    const u = new URL(rawUrl);
+    const platform = (u.searchParams.get('platform') || '').toLowerCase();
+    const fnval = u.searchParams.get('fnval');
+    if (platform === 'html5' || fnval === '1') return true;
+  } catch {}
+  return false;
 }
 
 /* ------------------------------------------------------------------ *
@@ -633,7 +745,7 @@ export async function handleProxy(ep, msg) {
 export async function handleRequest(msg) {
   const ep = resolveEndpoint(msg.url, msg.method);
   if (!ep) return { passthrough: true };
-  if (!store.isEnabled() || !hasCookie() || !matchesBorrowScope(ep)) {
+  if (!store.isEnabled() || !hasCookie() || !matchesBorrowScope(ep) || isPreviewOnlyRequest(ep, msg.url)) {
     stats.passthrough++;
     return { passthrough: true };
   }

@@ -5,8 +5,12 @@
  * （两者都进缓存键，缺一个预热就撞不上）。轮询不能限时：切集随时可能发生。
  */
 
-export function createPrefetcher(getState, post) {
+export function createPrefetcher(getState, post, onRouteChange) {
   let lastPrefetchKey = '';
+  let lastRoutePath = '';
+  try {
+    lastRoutePath = typeof location !== 'undefined' ? String(location.pathname || '') : '';
+  } catch (e) {}
 
   function fire(url) {
     if (url === lastPrefetchKey) return;
@@ -20,22 +24,40 @@ export function createPrefetcher(getState, post) {
     }
   }
 
+  function resolveUgcCid(vd) {
+    let cid = vd.cid;
+    try {
+      const pRaw = new URLSearchParams(location.search || '').get('p');
+      const pNum = pRaw && /^\d+$/.test(pRaw) ? parseInt(pRaw, 10) : 1;
+      if (pNum > 1 && Array.isArray(vd.pages) && vd.pages.length >= pNum) {
+        const matched = vd.pages.find((item) => item && Number(item.page) === pNum) || vd.pages[pNum - 1];
+        if (matched && matched.cid) cid = matched.cid;
+      }
+    } catch (e) {}
+    return cid;
+  }
+
   function tryPrefetch() {
     try {
       const st = getState();
-      if (!st.doPrefetch) return;
+      if (!st.doPrefetch || !st.canBorrow) return;
       const path = location.pathname;
 
       if (path.indexOf('/video/') === 0) {
         const s = window.__INITIAL_STATE__;
         const vd = s && s.videoData;
         if (!vd || !vd.bvid || !vd.cid) return;
+        // SPA 路由切换瞬间 __INITIAL_STATE__ 尚未更新，必须确认 bvid 与当前路径一致，防止预热上一个视频
+        const pathBv = path.match(/\/video\/(BV[0-9a-zA-Z]+)/i);
+        if (pathBv && String(vd.bvid).toLowerCase() !== pathBv[1].toLowerCase()) return;
+        const cid = resolveUgcCid(vd);
+        if (!cid) return;
         fire(
           'https://api.bilibili.com/x/player/wbi/playurl?bvid=' +
             encodeURIComponent(vd.bvid) +
             '&cid=' +
-            encodeURIComponent(vd.cid) +
-            '&fnver=0&fnval=4048&fourk=1'
+            encodeURIComponent(cid) +
+            '&qn=127&fnver=0&fnval=4048&fourk=1'
         );
         return;
       }
@@ -46,14 +68,19 @@ export function createPrefetcher(getState, post) {
         try {
           const s2 = window.__INITIAL_STATE__;
           const vi = s2 && (s2.videoInfo || s2.epInfo || null);
-          epId = (vi && vi.ep_id) || '';
+          epId = (vi && (vi.ep_id || vi.id)) || '';
           cid = (vi && vi.cid) || '';
           if (!epId || !cid) {
             const h = window.__PLAYURL_HYDRATE_DATA__;
-            const arc = h && h.result && h.result.arc;
+            const res = h && h.result;
+            const arc = res && res.arc;
+            const bizEp = res && res.play_view_business_info && res.play_view_business_info.episode_info;
             const m = path.match(/^\/bangumi\/play\/ep(\d+)/);
             if (!epId && m) epId = m[1];
-            if (!cid && arc) cid = arc.cid;
+            if (!epId && bizEp && bizEp.ep_id) epId = bizEp.ep_id;
+            if (!epId && res && res.ep_id) epId = res.ep_id;
+            if (!cid && arc && arc.cid) cid = arc.cid;
+            if (!cid && bizEp && bizEp.cid) cid = bizEp.cid;
           }
         } catch (e) {
           return;
@@ -72,6 +99,23 @@ export function createPrefetcher(getState, post) {
     }
   }
 
+  function notifyRoute() {
+    lastPrefetchKey = '';
+    try {
+      const curPath = typeof location !== 'undefined' ? String(location.pathname || '') : '';
+      if (curPath && curPath !== lastRoutePath) {
+        lastRoutePath = curPath;
+        post({ type: 'routeChange', token: getState().token, path: curPath });
+      }
+    } catch (e) {}
+    if (typeof onRouteChange === 'function') {
+      try {
+        onRouteChange();
+      } catch (e) {}
+    }
+    tryPrefetch();
+  }
+
   function start() {
     // 持续轮询：切集随时可能发生。代价极低 —— 命中 lastPrefetchKey 就直接 return
     setInterval(tryPrefetch, 1200);
@@ -84,16 +128,12 @@ export function createPrefetcher(getState, post) {
     const origPush = history.pushState;
     if (typeof origPush === 'function') {
       history.pushState = function () {
-        lastPrefetchKey = '';
         const r = origPush.apply(this, arguments);
-        tryPrefetch();
+        notifyRoute();
         return r;
       };
     }
-    window.addEventListener('popstate', () => {
-      lastPrefetchKey = '';
-      tryPrefetch();
-    });
+    window.addEventListener('popstate', notifyRoute);
 
     tryPrefetch();
   }

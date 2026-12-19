@@ -7,9 +7,9 @@
  */
 import { NS } from '../config.js';
 import { handleRequest, prefetch, summarize } from './proxy.js';
-import { log, stats, setCurrentMedia } from './log.js';
+import { log, stats, setCurrentMedia, clearCurrentMedia } from './log.js';
 import { softLogout } from './switcher.js';
-import { recordMediaStreams } from './stream-export.js';
+import { recordMediaStreams, resetStreamExport } from './stream-export.js';
 
 let channelToken = '';
 
@@ -155,6 +155,11 @@ export function startBus(getConfig) {
         if (sum && (sum.quality || (sum.videoStreams && sum.videoStreams.length) || sum.durl)) {
           setCurrentMedia(epId, sum, false);
         }
+        break;
+      }
+      case 'routeChange': {
+        clearCurrentMedia();
+        resetStreamExport();
         break;
       }
       case 'stats': {

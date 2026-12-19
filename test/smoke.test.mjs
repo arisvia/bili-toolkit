@@ -357,13 +357,15 @@ console.log('\n[10] 菜单命令注册与符号完整性');
     navigator: { clipboard: { readText: async () => '' } },
     document: {
       createElement: () => ({ appendChild: () => {}, querySelector: () => null }),
+      getElementById: () => null,
       head: null,
       body: null,
       documentElement: null
     },
     window: {},
+    postMessage: () => {},
     location: { href: 'https://www.bilibili.com/', reload() {} },
-    console: { log() {}, error() {}, warn() {} }
+    console: { log() {}, error() {}, warn() {}, info() {}, debug() {} }
   };
   ctx.window = ctx;
 
@@ -388,18 +390,26 @@ console.log('\n[10] 菜单命令注册与符号完整性');
     registered.every((m) => typeof m.fn === 'function')
   );
 
-  // 真实调用测试：确保 handler 内部没有未绑定的自由变量（如丢失 import 抛出 ReferenceError）
-  const refErrors = [];
+  // 真实调用测试：确保 handler 内部没有未绑定的自由变量或方法名写错（ReferenceError / TypeError）
+  const runtimeErrors = [];
   for (const m of registered) {
     try {
       await m.fn();
     } catch (e) {
-      if (e instanceof ReferenceError || /is not defined/.test(String(e))) {
-        refErrors.push(m.name + ': ' + e.message);
+      if (
+        e instanceof ReferenceError ||
+        e instanceof TypeError ||
+        /is not defined|is not a function/.test(String(e))
+      ) {
+        runtimeErrors.push(m.name + ': ' + e.message);
       }
     }
   }
-  check('所有菜单回调执行时无未定义符号缺失 (ReferenceError)', refErrors.length === 0, refErrors);
+  check(
+    '所有菜单回调执行时无未定义符号或方法错误 (ReferenceError / TypeError)',
+    runtimeErrors.length === 0,
+    runtimeErrors
+  );
 }
 
 console.log('\n[11] 编码偏好重排');

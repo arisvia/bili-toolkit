@@ -1818,6 +1818,221 @@ console.log('\n[16] -101 也必须经 nav 复核；探测结果不能清空已�
   });
 }
 
+console.log('\n[27] 首页悬停预览与 platform=html5 / fnval=1 预览请求直通放行');
+{
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.cookie', B_COOKIE);
+  const api = await loadProxyModule(ctx);
+
+  // 1) 显式 HTML5 单流预览（fnval=1 或 platform=html5）
+  const rHtml5 = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1PREV&cid=1&qn=32&fnval=1&platform=html5',
+    method: 'GET'
+  });
+  check('platform=html5 预览直通放行', rHtml5.passthrough === true);
+  check('预览请求未向 B 账号发起代理请求', calls.length === 0, calls.length);
+
+  const rFnval1 = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1PREV&cid=2&qn=32&fnval=1',
+    method: 'GET'
+  });
+  check('fnval=1 单流请求直通放行', rFnval1.passthrough === true);
+
+  // 2) B 站首页（www.bilibili.com/）卡片悬停预览（即便带 fnval=16）
+  const homeCtx = makeContext();
+  homeCtx.GM_setValue('b.cookie', B_COOKIE);
+  homeCtx.location = { hostname: 'www.bilibili.com', pathname: '/', href: 'https://www.bilibili.com/' };
+  const homeApi = await loadProxyModule(homeCtx);
+  const rHome = await homeApi.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1HOME&cid=9&qn=32&fnval=16',
+    method: 'GET'
+  });
+  check('首页悬停预览直通放行不强改 4K DASH', rHome.passthrough === true);
+  check('首页预览不发任何代理请求', calls.length === 0, calls.length);
+}
+
+console.log('\n[28] -403 参数被拒后立即失效 wbi 密钥且绝不缓存退回后的低画质响应');
+{
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.cookie', B_COOKIE);
+  ctx.GM_setValue('b.strategy', 0);
+  // 预填一个今日（北京时间）的旧 wbi 密钥
+  const bjToday = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  ctx.GM_setValue('b.mixinKey', {
+    date: bjToday,
+    mixinKey: 'stale-key-1234567890123456789012',
+    imgKey: 'a',
+    subKey: 'b'
+  });
+
+  let playCalls = 0;
+  let navCalls = 0;
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', (rec) => {
+    playCalls++;
+    if (playCalls === 1) {
+      // 第一次抬高参数带旧 wbi 签名被 -403 拒绝
+      return { text: JSON.stringify({ code: -403, message: 'wbi 校验失败' }) };
+    }
+    if (playCalls === 2) {
+      // 退回原始参数返回 480P
+      return { text: JSON.stringify({ code: 0, data: { quality: 32, dash: { video: [], audio: [] } } }) };
+    }
+    // 下一次请求重新拉取了新密钥后成功返回 4K
+    return { text: JSON.stringify({ code: 0, data: { quality: 120, dash: { video: [], audio: [] } } }) };
+  });
+  replies.set('https://api.bilibili.com/x/web-interface/nav', () => {
+    navCalls++;
+    return {
+      text: JSON.stringify({
+        code: 0,
+        data: {
+          wbi_img: {
+            img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+            sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png'
+          }
+        }
+      })
+    };
+  });
+
+  const api = await loadProxyModule(ctx);
+  const r1 = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1WBI&cid=1&qn=32&fnval=4048',
+    method: 'GET'
+  });
+  check('-403 退回原始参数后仍可播放', r1.passthrough === false && JSON.parse(r1.body).data.quality === 32);
+  check(
+    '-403 后立即清空缓存的旧 wbi 密钥',
+    ctx.GM_getValue('b.mixinKey') === null,
+    ctx.GM_getValue('b.mixinKey')
+  );
+
+  // 立刻再请求同一视频：不得命中退回缓存，应重新拉新 wbi 密钥并拿到 4K
+  const r2 = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1WBI&cid=1&qn=32&fnval=4048',
+    method: 'GET'
+  });
+  check(
+    '退回响应未被缓存，二次请求重拉新密钥拿到 4K',
+    !r2.cached && navCalls >= 1 && JSON.parse(r2.body).data.quality === 120,
+    { cached: r2.cached, navCalls }
+  );
+}
+
+console.log('\n[29] applyQuality 保留高阶 DASH fnval 位（不截断新特性位）');
+{
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.cookie', B_COOKIE);
+  ctx.GM_setValue('b.strategy', 0);
+  replies.set('https://api.bilibili.com/pgc/player/web/v2/playurl', () => ({
+    text: JSON.stringify({ code: 0, result: { video_info: { quality: 120 } } })
+  }));
+  const api = await loadProxyModule(ctx);
+  await api.handleRequest({
+    url: 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=888&qn=80&fnval=12240',
+    method: 'GET'
+  });
+  const sent = calls.find((c) => c.url.includes('/pgc/player/web/v2/playurl'));
+  const sentFnval = Number(new URL(sent.url).searchParams.get('fnval'));
+  check(
+    'DASH 请求按位或保留原高阶 fnval 位（12240 | 4048 = 12240）',
+    sentFnval === (12240 | 4048),
+    sentFnval
+  );
+}
+
+console.log('\n[30] summarize 解析直播 getRoomPlayInfo 响应（current_qn / accept_qn / codec / CDN）');
+{
+  const ctx = makeContext();
+  const { summarize } = await loadProxyModule(ctx);
+  const liveSum = summarize(
+    JSON.stringify({
+      code: 0,
+      data: {
+        playurl_info: {
+          playurl: {
+            stream: [
+              {
+                format: [
+                  {
+                    codec: [
+                      {
+                        codec_name: 'hevc',
+                        current_qn: 10000,
+                        accept_qn: [10000, 400, 250],
+                        base_url: '/live-bvc/123.flv',
+                        url_info: [{ host: 'https://cn-gdgz-cm-01-01.bilivideo.com' }]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    })
+  );
+  check('直播 current_qn 解析为 10000', liveSum.quality === 10000, liveSum.quality);
+  check('直播 codec_name hevc 解析为 12', liveSum.codec === 12, liveSum.codec);
+  check(
+    '直播 accept_qn 解析为可选画质',
+    liveSum.formats.includes(10000) && liveSum.formats.includes(400),
+    liveSum.formats
+  );
+  check('直播 CDN 节点被提取', liveSum.cdnHost.includes('cn-gdgz-cm-01-01'), liveSum.cdnHost);
+}
+
+console.log('\n[31] 后续代理成功后自动清除陈旧的 stats.lastError');
+{
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.cookie', B_COOKIE);
+  ctx.GM_setValue('b.strategy', 0);
+  replies.set('https://api.bilibili.com/pgc/player/web/v2/playurl', (rec) => {
+    if (rec.url.includes('ep_id=901')) {
+      return { status: 500, text: '' };
+    }
+    return { text: JSON.stringify({ code: 0, result: { video_info: { quality: 120 } } }) };
+  });
+  const res = await esbuild.build({
+    stdin: {
+      contents: `export { handleRequest } from './src/core/proxy.js'; export { stats } from './src/core/log.js';`,
+      resolveDir: ROOT,
+      loader: 'js'
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'neutral',
+    target: 'es2022',
+    write: false,
+    logLevel: 'silent'
+  });
+  vm.createContext(ctx);
+  const { handleRequest, stats } = vm.runInContext(
+    `(function(){ const module={exports:{}}; const exports=module.exports;\n${res.outputFiles[0].text}\n;return module.exports; })()`,
+    ctx
+  );
+  await handleRequest({ url: 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=901', method: 'GET' });
+  const errAfterFail = stats.lastError;
+  const r2 = await handleRequest({
+    url: 'https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=902',
+    method: 'GET'
+  });
+  check('失败后记录 stats.lastError', !!errAfterFail, errAfterFail);
+  check('后续代理成功后清除陈旧的 stats.lastError', r2.passthrough === false && stats.lastError === '', {
+    errAfterFail,
+    lastError: stats.lastError
+  });
+}
+
 console.log('');
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);

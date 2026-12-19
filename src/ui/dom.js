@@ -26,6 +26,7 @@ export function section(title) {
 export function segmented(options, current, onPick) {
   const seg = el('div', 'seg');
   let cur = current;
+  const buttons = [];
   for (const o of options) {
     const b = el('button', o.value === cur ? 'on' : '', o.label);
     b.title = o.title || o.label;
@@ -33,11 +34,15 @@ export function segmented(options, current, onPick) {
       if (o.value === cur) return;
       onPick(o.value);
       cur = o.value;
-      for (const x of seg.children) x.className = '';
-      b.className = 'on';
+      for (const x of buttons) x.btn.className = x.value === cur ? 'on' : '';
     });
+    buttons.push({ value: o.value, btn: b });
     seg.appendChild(b);
   }
+  seg.update = (val) => {
+    cur = val;
+    for (const x of buttons) x.btn.className = x.value === cur ? 'on' : '';
+  };
   return seg;
 }
 

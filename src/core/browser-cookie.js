@@ -67,14 +67,20 @@ function gmCookieList(details) {
   if (!api || typeof api.list !== 'function') return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
+    let timer = null;
     const done = (cookies, err) => {
       if (settled) return;
       settled = true;
+      if (timer) clearTimeout(timer);
       resolve(!err && Array.isArray(cookies) ? cookies : null);
     };
+    timer = setTimeout(() => done(null, new Error('timeout')), 3000);
+    if (timer && typeof timer.unref === 'function') timer.unref();
     try {
       const p = api.list(details, done);
-      if (p && typeof p.then === 'function') {
+      if (Array.isArray(p)) {
+        done(p, null);
+      } else if (p && typeof p.then === 'function') {
         p.then(
           (res) => done(res, null),
           (e) => done(null, e)
@@ -86,15 +92,80 @@ function gmCookieList(details) {
   });
 }
 
+function pickPreferredCookie(list, name) {
+  if (!Array.isArray(list)) return null;
+  let fallback = null;
+  for (const c of list) {
+    if (!c || c.name !== name || !c.value) continue;
+    const dom = String(c.domain || '').toLowerCase();
+    if (dom === COOKIE_DOMAIN || dom === 'bilibili.com') return c;
+    if (!fallback) fallback = c;
+  }
+  return fallback;
+}
+
 async function readSessdata() {
   const list = await gmCookieList({
     url: 'https://www.bilibili.com/',
-    domain: COOKIE_DOMAIN,
     name: 'SESSDATA'
   });
   if (list === null) return { supported: false, value: null };
-  const hit = list.find((c) => c && c.name === 'SESSDATA');
+  const hit = pickPreferredCookie(list, 'SESSDATA');
   return { supported: true, value: hit ? hit.value : null };
+}
+
+/**
+ * 异步读取浏览器当前可见的身份 Cookie（优先 GM.cookie.list，再以 document.cookie 补齐）。
+ *
+ * 在支持读取 HttpOnly 的管理器（Tampermonkey beta / Violentmonkey / ScriptCat）下，
+ * 可拿到包含 SESSDATA 在内的完整身份字段，用于「一键加入池子」与「浏览器 → 池子凭据同步」。
+ * 管理器不支持或未授予 HttpOnly 权限时，安全退回 document.cookie，绝不伪造字段。
+ */
+export async function readBrowserIdentityCookies() {
+  const fields = {};
+  let fromManager = false;
+
+  const collectFromList = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const key of IDENTITY_COOKIE_KEYS) {
+      if (fields[key]) continue;
+      const hit = pickPreferredCookie(list, key);
+      if (hit && hit.value) {
+        fields[key] = String(hit.value).trim();
+        if (key === 'SESSDATA') fromManager = true;
+      }
+    }
+  };
+
+  const list = await gmCookieList({ url: 'https://www.bilibili.com/' });
+  collectFromList(list);
+  // 部分管理器仅在当前域无 url 参数时返回当前站点 Cookie；若上面未取到 SESSDATA 再补查一次
+  if (!fields.SESSDATA && list !== null && !list.length) {
+    collectFromList(await gmCookieList({}));
+  }
+
+  let docRaw = '';
+  try {
+    docRaw = (typeof document !== 'undefined' && document.cookie) || '';
+  } catch (e) {}
+  if (docRaw) {
+    const docParsed = parseCookie(docRaw);
+    for (const key of IDENTITY_COOKIE_KEYS) {
+      if (!fields[key] && docParsed[key]) fields[key] = docParsed[key];
+    }
+    if (!fields.bili_jct && docParsed['bili-jct']) fields.bili_jct = docParsed['bili-jct'];
+  }
+
+  const keys = IDENTITY_COOKIE_KEYS.filter((k) => !!fields[k]);
+  const cookie = keys.map((k) => `${k}=${fields[k]}`).join('; ');
+  return {
+    ok: true,
+    cookie,
+    hasSessdata: !!fields.SESSDATA,
+    fields,
+    readable: keys,
+    fromManager
+  };
 }
 
 /* ------------------------------------------------------------------ *
@@ -233,6 +304,38 @@ export async function applyAccount(cookieString, staleKeys = []) {
     return details;
   };
 
+  // 写入 .bilibili.com 前，先清理同名的 host-only Cookie（如 www.bilibili.com 或当前子域），
+  // 否则 RFC 6265 下 host-only 旧值会与 .bilibili.com 新值并存并遮蔽登录态。
+  if (level >= 2) {
+    const queryUrls = ['https://www.bilibili.com/'];
+    try {
+      if (
+        typeof location !== 'undefined' &&
+        typeof location.hostname === 'string' &&
+        /\.bilibili\.com$/i.test(location.hostname) &&
+        location.hostname !== 'www.bilibili.com' &&
+        location.hostname !== 'passport.bilibili.com'
+      ) {
+        queryUrls.push(`https://${location.hostname}/`);
+      }
+    } catch (e) {}
+    for (const qUrl of queryUrls) {
+      const existingList = await gmCookieList({ url: qUrl });
+      if (!Array.isArray(existingList)) continue;
+      for (const c of existingList) {
+        if (!c || !IDENTITY_COOKIE_KEYS.includes(c.name) || target[c.name] === undefined) continue;
+        const dom = String(c.domain || '').toLowerCase();
+        if (c.hostOnly || (dom && dom !== COOKIE_DOMAIN && dom !== 'bilibili.com')) {
+          await gmCookieDelete({
+            name: c.name,
+            domain: c.domain || new URL(qUrl).hostname,
+            url: `https://${dom || new URL(qUrl).hostname}/`
+          }).catch(() => {});
+        }
+      }
+    }
+  }
+
   for (const key of IDENTITY_COOKIE_KEYS) {
     const value = target[key];
     if (value === undefined) continue; // 目标账号没有这个字段，不该凭空造一个
@@ -345,6 +448,14 @@ export async function clearBrowserIdentityCookies() {
   if (!level) {
     return { ok: false, level, removed: [], reason: TEXT.notify.cookieApiMissing };
   }
+  const curHost =
+    typeof location !== 'undefined' &&
+    typeof location.hostname === 'string' &&
+    /\.bilibili\.com$/i.test(location.hostname) &&
+    location.hostname !== 'www.bilibili.com' &&
+    location.hostname !== 'passport.bilibili.com'
+      ? location.hostname
+      : '';
   const removed = [];
   const errors = [];
   for (const key of IDENTITY_COOKIE_KEYS) {
@@ -364,9 +475,17 @@ export async function clearBrowserIdentityCookies() {
           domain: 'passport.bilibili.com',
           url: 'https://passport.bilibili.com/'
         }).catch(() => {});
+        if (curHost) {
+          await gmCookieDelete({
+            name: key,
+            domain: curHost,
+            url: `https://${curHost}/`
+          }).catch(() => {});
+        }
       } else if (level === 1) {
         await gmSetCookieExpired(key, COOKIE_DOMAIN, COOKIE_PATH);
         await gmSetCookieExpired(key, 'www.bilibili.com', COOKIE_PATH).catch(() => {});
+        if (curHost) await gmSetCookieExpired(key, curHost, COOKIE_PATH).catch(() => {});
       }
       if (typeof document !== 'undefined' && typeof document.cookie === 'string') {
         try {
@@ -381,8 +500,18 @@ export async function clearBrowserIdentityCookies() {
       log.warn('清空 Cookie 失败', key, e && e.message);
     }
   }
-  const ok = removed.includes('SESSDATA');
-  return { ok, level, removed, errors };
+  let ok = removed.includes('SESSDATA');
+  // 与写入校验对称：部分管理器在未授予 HttpOnly 权限时会静默忽略 delete 却不抛错。
+  // 软登出若没真正删掉 SESSDATA 绝不能回报 ok=true，必须放行原生退出流程。
+  if (level >= 2 && ok) {
+    const check = await readSessdata();
+    if (check.supported && check.value) {
+      ok = false;
+      errors.push('SESSDATA: 删除后仍存在');
+      log.warn('软登出校验失败：SESSDATA 仍存在于管理器 Cookie jar 中');
+    }
+  }
+  return { ok, level, removed, errors, reason: errors.join('；') };
 }
 
 /**

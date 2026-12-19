@@ -27,6 +27,7 @@ export function buildHookConfig(token) {
     canBorrow: enabled && hasB,
     // 是否改写页面会员标志并清理试看提示条 / 收银台：必须同时开启总开关、界面伪装且有可用账号。
     patchVip: enabled && patchUi && hasB,
+    borrowScope: store.getBorrowScope(),
     patchUi,
     prefetch: store.isPrefetch(),
     softLogout: store.isSoftLogout(),
@@ -43,6 +44,7 @@ export function liveConfig() {
     hidePlayinfo: enabled,
     canBorrow: enabled && hasB,
     patchVip: enabled && patchUi && hasB,
+    borrowScope: store.getBorrowScope(),
     patchUi,
     prefetch: store.isPrefetch(),
     softLogout: store.isSoftLogout(),
@@ -97,7 +99,8 @@ function injectNow(source, done) {
  * document-start 阶段它通常已经存在；万一没有，用 0ms 轮询兜底（比原版的 10ms 更快）。
  */
 export function injectHook(hookSource, token, done) {
-  const source = hookSource.replace(CFG_PLACEHOLDER, JSON.stringify(buildHookConfig(token)));
+  const cfgJson = JSON.stringify(buildHookConfig(token));
+  const source = hookSource.replace(CFG_PLACEHOLDER, () => cfgJson);
   if (injectNow(source, done)) return;
 
   const started = Date.now();

@@ -58,7 +58,7 @@ export const TEXT = {
   strategyTitle: '取流策略',
   scope: {
     label: '借用范围',
-    tip: '按场景控制是否借用大会员，减少不必要请求',
+    tip: '按场景控制是否借用大会员；直播仅在「全部」模式下借用',
     presets: {
       all: '全部',
       ogv: '仅番剧',
@@ -251,6 +251,7 @@ export const TEXT = {
     scanned: '已扫码，请在手机端确认登录',
     confirmed: '扫码成功！正在添加入池…',
     successToast: '扫码添加成功！已同步为当前登录态',
+    switchWarnToast: '已入池，但未能自动切号：',
     failedToast: '扫码添加失败：'
   },
 
@@ -278,10 +279,12 @@ export const TEXT = {
     title: '加密备份与迁移',
     hint: '本地 AES-GCM 口令加密，用于跨设备迁移。',
     exportBtn: '导出加密备份',
-    importBtn: '导入加密备份',
+    importBtn: '导入文件',
+    importPasteBtn: '粘贴导入',
     pwdPromptExport: '请设置备份加密口令（至少 4 位，用于跨设备导入解密）：',
     pwdPromptImport: '请输入该备份的解密口令：',
     importPasteAsk: '请粘贴加密备份 JSON 内容：',
+    importReadFail: '读取备份文件失败',
     importApplySettings: '是否同时恢复备份中的画质/编码/开关等偏好设置？',
     exportedOk: '加密备份已复制到剪贴板并触发下载',
     exportedDownloaded: '加密备份已下载为 JSON 文件',

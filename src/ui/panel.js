@@ -16,6 +16,8 @@ import { strategyLabel, invalidateMixinKey, hasCookie, cookieProblem } from '../
 import {
   overview,
   overviewAsync,
+  readCookieMid,
+  syncActiveFromCookie,
   saveAccount,
   testAccount,
   reprobe,
@@ -60,11 +62,13 @@ let activeTab = 'play';
 let needsReload = false;
 /** 全局监听与定时器只装一次：root 被页面摘掉后重新挂载时不能重复叠加 */
 let globalListenersBound = false;
+let lastSeenCookieMid = '';
 
 /** 账号池重绘与头部同步回调 */
 let rerenderPool = null;
 let syncHeaderPower = null;
 let syncReloadBanner = null;
+let syncControls = null;
 let switchTabFn = null;
 
 function state() {
@@ -133,6 +137,10 @@ function makeChip(label, initial, onToggle, title) {
     btn.classList.toggle('on', on);
     onToggle(on);
   });
+  btn.update = (val) => {
+    on = !!val;
+    btn.classList.toggle('on', on);
+  };
   return btn;
 }
 
@@ -231,94 +239,67 @@ function buildPanel(panel) {
 
   /* --- 取流策略 --- */
   const strat = section(TEXT.strategyTitle);
-  strat.appendChild(
-    row(
-      TEXT.scope.label,
-      segmented(
-        BORROW_SCOPES.map((k) => ({ value: k, label: TEXT.scope.presets[k] })),
-        store.getBorrowScope(),
-        (v) => {
-          store.setBorrowScope(v);
-          afterChange(true);
-        }
-      ),
-      TEXT.scope.tip
-    )
+  const scopeSeg = segmented(
+    BORROW_SCOPES.map((k) => ({ value: k, label: TEXT.scope.presets[k] })),
+    store.getBorrowScope(),
+    (v) => {
+      store.setBorrowScope(v);
+      afterChange(true);
+    }
   );
+  strat.appendChild(row(TEXT.scope.label, scopeSeg, TEXT.scope.tip));
 
   const qOpts = Object.entries(QUALITY_PRESETS).map(([k, v]) => ({
     value: k,
     label: { max: '最高', uhd: '4K', hd60: '1080P60', hd: '1080P' }[k] || k,
     title: `${v.label}（qn=${v.qn}）`
   }));
-  strat.appendChild(
-    row(
-      TEXT.quality.video,
-      segmented(qOpts, store.getQuality(), (v) => {
-        store.setQuality(v);
-        afterChange(true);
-      })
-    )
-  );
+  const qualitySeg = segmented(qOpts, store.getQuality(), (v) => {
+    store.setQuality(v);
+    afterChange(true);
+  });
+  strat.appendChild(row(TEXT.quality.video, qualitySeg));
 
   const cOpts = Object.entries(TEXT.codec.presets).map(([k, label]) => ({
     value: k,
     label,
     title: TEXT.codec.titles[k] || label
   }));
-  strat.appendChild(
-    row(
-      TEXT.codec.label,
-      segmented(cOpts, store.getCodec(), (v) => {
-        store.setCodec(v);
-        afterChange(true);
-      })
-    )
-  );
+  const codecSeg = segmented(cOpts, store.getCodec(), (v) => {
+    store.setCodec(v);
+    afterChange(true);
+  });
+  strat.appendChild(row(TEXT.codec.label, codecSeg));
 
-  strat.appendChild(
-    row(
-      TEXT.audio.label,
-      segmented(
-        AUDIO_PREFS.map((k) => ({ value: k, label: TEXT.audio.presets[k] })),
-        store.getAudioPref(),
-        (v) => {
-          store.setAudioPref(v);
-          afterChange(true);
-        }
-      ),
-      TEXT.audio.tip
-    )
+  const audioSeg = segmented(
+    AUDIO_PREFS.map((k) => ({ value: k, label: TEXT.audio.presets[k] })),
+    store.getAudioPref(),
+    (v) => {
+      store.setAudioPref(v);
+      afterChange(true);
+    }
   );
+  strat.appendChild(row(TEXT.audio.label, audioSeg, TEXT.audio.tip));
 
-  strat.appendChild(
-    row(
-      TEXT.cdn.label,
-      segmented(
-        CDN_MODES.map((k) => ({ value: k, label: TEXT.cdn.presets[k] })),
-        store.getCdnMode(),
-        (v) => {
-          store.setCdnMode(v);
-          afterChange(true);
-        }
-      ),
-      TEXT.cdn.tip
-    )
+  const cdnSeg = segmented(
+    CDN_MODES.map((k) => ({ value: k, label: TEXT.cdn.presets[k] })),
+    store.getCdnMode(),
+    (v) => {
+      store.setCdnMode(v);
+      afterChange(true);
+    }
   );
+  strat.appendChild(row(TEXT.cdn.label, cdnSeg, TEXT.cdn.tip));
 
   const lOpts = Object.entries(LIVE_QN_PRESETS).map(([k]) => ({
     value: k,
     label: { max: '原画', blue: '蓝光', super: '超清' }[k] || k
   }));
-  strat.appendChild(
-    row(
-      TEXT.quality.live,
-      segmented(lOpts, store.getLiveQn(), (v) => {
-        store.setLiveQn(v);
-        afterChange(true);
-      })
-    )
-  );
+  const liveSeg = segmented(lOpts, store.getLiveQn(), (v) => {
+    store.setLiveQn(v);
+    afterChange(true);
+  });
+  strat.appendChild(row(TEXT.quality.live, liveSeg));
   panes.play.appendChild(strat);
 
   /* ================================================================ *
@@ -435,6 +416,38 @@ function buildPanel(panel) {
   const bakDet = el('details');
   bakDet.appendChild(el('summary', '', TEXT.backup.title));
   const bakBtns = el('div', 'btns');
+  const runBackupImport = async (raw) => {
+    if (!raw || !raw.trim()) return;
+    const pwd = prompt(TEXT.backup.pwdPromptImport);
+    if (pwd === null) return;
+    const applySettings = confirm(TEXT.backup.importApplySettings);
+    try {
+      const res = await importEncryptedBackup(raw, pwd, { applySettings });
+      if (applySettings && syncControls) syncControls();
+      if (syncHeaderPower) syncHeaderPower();
+      renderPool();
+      dock.renderDot();
+      renderLive();
+      say(`✅ ${TEXT.backup.importedOk}+${res.added} / ↻${res.updated}`, '#00a396');
+    } catch (e) {
+      say('❌ ' + TEXT.backup.failed + ((e && e.message) || e), '#f56c6c');
+    }
+  };
+  const bakFileInput = el('input');
+  bakFileInput.type = 'file';
+  bakFileInput.accept = '.json,application/json';
+  bakFileInput.style.display = 'none';
+  bakFileInput.addEventListener('change', async () => {
+    const file = bakFileInput.files && bakFileInput.files[0];
+    bakFileInput.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      await runBackupImport(text);
+    } catch {
+      say('❌ ' + TEXT.backup.importReadFail, '#f56c6c');
+    }
+  });
   bakBtns.append(
     mkBtn(
       TEXT.backup.exportBtn,
@@ -468,26 +481,16 @@ function buildPanel(panel) {
       },
       { className: 'act xs' }
     ),
+    mkBtn(TEXT.backup.importBtn, () => bakFileInput.click(), { className: 'act xs' }),
     mkBtn(
-      TEXT.backup.importBtn,
+      TEXT.backup.importPasteBtn,
       async () => {
         const raw = prompt(TEXT.backup.importPasteAsk);
-        if (!raw || !raw.trim()) return;
-        const pwd = prompt(TEXT.backup.pwdPromptImport);
-        if (pwd === null) return;
-        const applySettings = confirm(TEXT.backup.importApplySettings);
-        try {
-          const res = await importEncryptedBackup(raw, pwd, { applySettings });
-          renderPool();
-          dock.renderDot();
-          renderLive();
-          say(`✅ ${TEXT.backup.importedOk}+${res.added} / ↻${res.updated}`, '#00a396');
-        } catch (e) {
-          say('❌ ' + TEXT.backup.failed + ((e && e.message) || e), '#f56c6c');
-        }
+        await runBackupImport(raw);
       },
       { className: 'act xs' }
-    )
+    ),
+    bakFileInput
   );
   bakDet.append(bakBtns, el('div', 'hint', TEXT.backup.hint));
   bakSec.appendChild(bakDet);
@@ -498,43 +501,38 @@ function buildPanel(panel) {
    * ================================================================ */
   const swSec = section(TEXT.switches.title);
   const chipGrid = el('div', 'chip-grid');
-  chipGrid.append(
-    makeChip(TEXT.switches.ui, store.isPatchUi(), (v) => {
-      store.setPatchUi(v);
-      afterChange(true);
-    }),
-    makeChip(TEXT.switches.prefetch, store.isPrefetch(), (v) => {
-      store.setPrefetch(v);
-      afterChange(false);
-    }),
-    makeChip(TEXT.switches.softLogout, store.isSoftLogout(), (v) => {
-      store.setSoftLogout(v);
-      afterChange(false);
-    }),
-    makeChip(
-      TEXT.switches.quickSwitch,
-      store.isQuickSwitch(),
-      (v) => {
-        store.setQuickSwitch(v);
-        dock.renderDot();
-      },
-      TEXT.switches.quickSwitchTip
-    )
+  const uiChip = makeChip(TEXT.switches.ui, store.isPatchUi(), (v) => {
+    store.setPatchUi(v);
+    afterChange(true);
+  });
+  const prefetchChip = makeChip(TEXT.switches.prefetch, store.isPrefetch(), (v) => {
+    store.setPrefetch(v);
+    afterChange(false);
+  });
+  const softLogoutChip = makeChip(TEXT.switches.softLogout, store.isSoftLogout(), (v) => {
+    store.setSoftLogout(v);
+    afterChange(false);
+  });
+  const quickSwitchChip = makeChip(
+    TEXT.switches.quickSwitch,
+    store.isQuickSwitch(),
+    (v) => {
+      store.setQuickSwitch(v);
+      dock.renderDot();
+    },
+    TEXT.switches.quickSwitchTip
   );
+  chipGrid.append(uiChip, prefetchChip, softLogoutChip, quickSwitchChip);
   swSec.appendChild(chipGrid);
   panes.settings.appendChild(swSec);
 
   const regSec = section(TEXT.region.title);
   const rOpts = Object.entries(REGION_MODES).map(([k, v]) => ({ value: k, label: v.label, title: v.hint }));
-  regSec.appendChild(
-    row(
-      TEXT.region.label,
-      segmented(rOpts, store.getRegion(), (v) => {
-        store.setRegion(v);
-        afterChange(true);
-      })
-    )
-  );
+  const regionSeg = segmented(rOpts, store.getRegion(), (v) => {
+    store.setRegion(v);
+    afterChange(true);
+  });
+  regSec.appendChild(row(TEXT.region.label, regionSeg));
   regSec.appendChild(el('div', 'hint', TEXT.region.brief));
   panes.settings.appendChild(regSec);
 
@@ -561,6 +559,20 @@ function buildPanel(panel) {
     debugBtn.textContent = on ? TEXT.diag.actions.debugOn : TEXT.diag.actions.debugOff;
   };
   syncDebugBtn();
+  syncControls = () => {
+    scopeSeg.update(store.getBorrowScope());
+    qualitySeg.update(store.getQuality());
+    codecSeg.update(store.getCodec());
+    audioSeg.update(store.getAudioPref());
+    cdnSeg.update(store.getCdnMode());
+    liveSeg.update(store.getLiveQn());
+    regionSeg.update(store.getRegion());
+    uiChip.update(store.isPatchUi());
+    prefetchChip.update(store.isPrefetch());
+    softLogoutChip.update(store.isSoftLogout());
+    quickSwitchChip.update(store.isQuickSwitch());
+    syncDebugBtn();
+  };
   debugBtn.addEventListener('click', () => {
     const next = !isDebug();
     store.setDebug(next);
@@ -638,8 +650,27 @@ function buildPanel(panel) {
   let renderSeq = 0;
   let autoImportBtn = null;
 
-  function renderPool() {
-    const o = overview();
+  function poolFingerprint(o) {
+    const rows = (o && o.rows) || [];
+    return (
+      [
+        o.activeId || '',
+        o.borrowId || '',
+        o.borrowMode || '',
+        o.borrowReason || '',
+        o.browserMid || '',
+        o.borrowedFromOther ? '1' : '0'
+      ].join('|') +
+      '#' +
+      rows
+        .map(
+          (r) => `${r.id}:${r.isActive}:${r.isBorrow}:${r.vip}:${r.invalid}:${r.uname}:${r.face}:${r.label}`
+        )
+        .join('|')
+    );
+  }
+
+  function renderPoolCards(o) {
     poolBadge.textContent = String(o.rows.length);
     recheckAllBtn.style.display = o.rows.length > 1 ? '' : 'none';
     if (!o.rows.length && !addOpen) setAddOpen(true);
@@ -648,19 +679,11 @@ function buildPanel(panel) {
     poolMismatchNodes = [];
     currentTagNode = null;
 
-    const token = ++renderSeq;
-    overviewAsync()
-      .then((full) => {
-        if (token !== renderSeq) return;
-        renderBrowserWho(full);
-      })
-      .catch(() => {});
-
     if (!o.rows.length) {
       const empty = el('div', 'hint', TEXT.pool.emptyHint);
       empty.style.textAlign = 'center';
       poolList.appendChild(empty);
-      return o;
+      return;
     }
 
     if (o.borrowedFromOther) {
@@ -681,6 +704,25 @@ function buildPanel(panel) {
     for (const r of o.rows) {
       poolList.appendChild(poolRow(r, o));
     }
+  }
+
+  function renderPool() {
+    const o = overview();
+    const initialFp = poolFingerprint(o);
+    renderPoolCards(o);
+
+    const token = ++renderSeq;
+    overviewAsync()
+      .then((full) => {
+        if (token !== renderSeq) return;
+        if (poolFingerprint(full) !== initialFp) {
+          renderPoolCards(full);
+          dock.renderDot();
+        }
+        renderBrowserWho(full);
+      })
+      .catch(() => {});
+
     return o;
   }
 
@@ -694,9 +736,9 @@ function buildPanel(panel) {
       renderPool();
       return;
     }
-    renamePoolAccount(r.id, (r.account && r.account.uname) || '');
     setAddOpen(false);
     renderPool();
+    dock.renderDot();
     highlightNew(r.id);
     say(TEXT.pool.states.imported, '#00a396');
   }
@@ -885,9 +927,21 @@ function buildPanel(panel) {
   }
 
   const doRecheck = async (id) => {
+    const before = overview();
+    const beforeRow = before.rows.find((x) => x.id === id);
     say(TEXT.pool.states.rechecking, 'var(--fg)');
     const r = await reprobe(id);
+    const after = overview();
+    const afterRow = after.rows.find((x) => x.id === id);
+    if (
+      r.ok &&
+      (after.borrowId !== before.borrowId ||
+        (beforeRow && afterRow && (beforeRow.vip !== afterRow.vip || beforeRow.invalid !== afterRow.invalid)))
+    ) {
+      afterChange(true);
+    }
     renderPool();
+    dock.renderDot();
     if (r.ok) {
       say(
         '✅ ' +
@@ -903,6 +957,7 @@ function buildPanel(panel) {
     useAsBorrowSource(id);
     afterChange(true);
     renderPool();
+    dock.renderDot();
     say(TEXT.pool.states.borrowSet, '#00a396');
   };
 
@@ -910,6 +965,7 @@ function buildPanel(panel) {
     useAutoBorrowSource();
     afterChange(true);
     renderPool();
+    dock.renderDot();
     say(TEXT.pool.states.borrowAuto, '#00a396');
   };
 
@@ -919,13 +975,19 @@ function buildPanel(panel) {
     if (name === null) return;
     renamePoolAccount(id, name);
     renderPool();
+    dock.renderDot();
     say(TEXT.pool.states.renamed, 'var(--fg)');
   };
 
   const doForget = (id) => {
     if (!confirm(TEXT.pool.confirms.remove)) return;
     const r = forgetAccount(id);
+    if (r.ok && r.wasBorrow) {
+      needsReload = true;
+      if (syncReloadBanner) syncReloadBanner();
+    }
     renderPool();
+    dock.renderDot();
     say(r.ok ? TEXT.pool.states.removed : r.reason, r.ok ? '#00a396' : '#f56c6c');
   };
 
@@ -1129,6 +1191,7 @@ function buildPanel(panel) {
         updateTaAction();
         setAddOpen(false);
         renderPool();
+        dock.renderDot();
         highlightNew(r.id);
       }
     } else {
@@ -1153,6 +1216,7 @@ function buildPanel(panel) {
   /* ---- 扫码流程 ---- */
   let qrPollTimer = null;
   let currentQrKey = '';
+  let qrPolling = false;
 
   function stopQr() {
     if (qrPollTimer) {
@@ -1160,6 +1224,7 @@ function buildPanel(panel) {
       qrPollTimer = null;
     }
     currentQrKey = '';
+    qrPolling = false;
     qrBox.style.display = 'none';
   }
 
@@ -1182,7 +1247,8 @@ function buildPanel(panel) {
       return;
     }
 
-    currentQrKey = res.qrcodeKey;
+    const myKey = res.qrcodeKey;
+    currentQrKey = myKey;
     qrImgWrap.innerHTML = res.svg || '';
     const svgEl = qrImgWrap.querySelector('svg');
     if (svgEl) {
@@ -1191,8 +1257,15 @@ function buildPanel(panel) {
     }
 
     qrPollTimer = setInterval(async () => {
-      if (!currentQrKey) return;
-      const p = await pollQrCode(currentQrKey);
+      if (!currentQrKey || currentQrKey !== myKey || qrPolling) return;
+      qrPolling = true;
+      let p;
+      try {
+        p = await pollQrCode(myKey);
+      } finally {
+        qrPolling = false;
+      }
+      if (currentQrKey !== myKey) return;
       if (!p.ok) {
         qrHint.textContent = p.message;
         qrHint.style.color = '#f56c6c';
@@ -1219,16 +1292,17 @@ function buildPanel(panel) {
         const saved = await saveAndApplyScannedAccount(p.cookie);
         setAddOpen(false);
         renderPool();
+        dock.renderDot();
         if (saved.ok) {
           highlightNew(saved.id);
-          say(
-            '✅ ' +
-              TEXT.qr.successToast +
-              (saved.account ? ' (' + (saved.account.uname || saved.account.mid) + ')' : ''),
-            '#00a396'
-          );
-          if (saved.switch && saved.switch.needReload) {
-            setTimeout(() => location.reload(), 1200);
+          const whoTag = saved.account ? ' (' + (saved.account.uname || saved.account.mid) + ')' : '';
+          if (saved.switch && !saved.switch.ok) {
+            say('⚠ ' + TEXT.qr.switchWarnToast + (saved.switch.reason || '') + whoTag, '#e6a23c');
+          } else {
+            say('✅ ' + TEXT.qr.successToast + whoTag, '#00a396');
+            if (saved.switch && saved.switch.needReload) {
+              setTimeout(() => location.reload(), 1200);
+            }
           }
         } else {
           say('❌ ' + TEXT.qr.failedToast + saved.reason, '#f56c6c');
@@ -1249,7 +1323,7 @@ function buildPanel(panel) {
   // 初始化 Tab 与各区内容（空池首次打开直达账号页）
   switchTab(overview().rows.length ? 'play' : 'pool');
   renderLive();
-  renderPool();
+  if (activeTab !== 'pool') renderPool();
   renderDiag();
 }
 
@@ -1376,6 +1450,7 @@ function toggle(force) {
   p.classList.toggle('show', open);
   if (open) {
     if (syncHeaderPower) syncHeaderPower();
+    if (syncControls) syncControls();
     if (syncReloadBanner) syncReloadBanner();
     if (rerenderPool) rerenderPool();
     renderLive();
@@ -1440,6 +1515,20 @@ export function mountPanel() {
 
   if (!globalListenersBound) {
     globalListenersBound = true;
+    lastSeenCookieMid = readCookieMid();
+    const syncIfCookieChanged = () => {
+      const curMid = readCookieMid();
+      if (curMid === lastSeenCookieMid) return;
+      lastSeenCookieMid = curMid;
+      syncActiveFromCookie();
+      dock.renderDot();
+      overviewAsync()
+        .then(() => {
+          dock.renderDot();
+          if (open && rerenderPool) rerenderPool();
+        })
+        .catch(() => {});
+    };
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && open) {
         toggle(false);
@@ -1458,12 +1547,18 @@ export function mountPanel() {
       }
     });
     document.addEventListener('DOMContentLoaded', () => dock.renderDot());
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) syncIfCookieChanged();
+    });
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', syncIfCookieChanged);
+    }
     // root 被摘掉后重挂会再进本函数，必须只装一次，否则监听与 interval 会叠加
-    setInterval(() => dock.renderDot(), 2000);
+    setInterval(() => {
+      syncIfCookieChanged();
+      dock.renderDot();
+    }, 2000);
   }
-  overviewAsync()
-    .then(() => dock.renderDot())
-    .catch(() => {});
   dock.renderDot();
   return true;
 }
@@ -1484,6 +1579,7 @@ export function refreshPanel() {
   if ((!root || !root.isConnected) && !mountPanel()) return;
   dock.renderDot();
   if (syncHeaderPower) syncHeaderPower();
+  if (syncControls) syncControls();
   if (open) {
     if (rerenderPool) rerenderPool();
     renderLive();

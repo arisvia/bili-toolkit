@@ -16,8 +16,11 @@ export function parseHeaders(raw) {
 export function makeResponse(res, url) {
   const body = res.body || '';
   const headers = parseHeaders(res.headersRaw);
+  // GM_xmlhttpRequest 已解压响应体且补丁可能改变字节长度，必须剔除过期头避免 fetch/调用方误判
+  delete headers['content-encoding'];
+  delete headers['content-length'];
+  delete headers['transfer-encoding'];
   if (!headers['content-type']) headers['content-type'] = 'application/json; charset=utf-8';
-  if (!headers['content-length']) headers['content-length'] = String(body.length);
   const r = new Response(body, {
     status: res.status || 200,
     statusText: res.statusText || 'OK',
@@ -37,6 +40,9 @@ export function emulateXhr(xhr, res, url) {
   const body = res.body || '';
   const status = res.status || 200;
   const headers = parseHeaders(res.headersRaw);
+  delete headers['content-encoding'];
+  delete headers['content-length'];
+  delete headers['transfer-encoding'];
   if (!headers['content-type']) headers['content-type'] = 'application/json; charset=utf-8';
 
   function setProp(name, value) {
@@ -65,10 +71,14 @@ export function emulateXhr(xhr, res, url) {
     }
   } else if (xhr.responseType === 'arraybuffer') {
     try {
-      const buf = new ArrayBuffer(body.length);
-      const view = new Uint8Array(buf);
-      for (let i = 0; i < body.length; i++) view[i] = body.charCodeAt(i) & 0xff;
-      decoded = buf;
+      if (typeof TextEncoder !== 'undefined') {
+        decoded = new TextEncoder().encode(body).buffer;
+      } else {
+        const buf = new ArrayBuffer(body.length);
+        const view = new Uint8Array(buf);
+        for (let i = 0; i < body.length; i++) view[i] = body.charCodeAt(i) & 0xff;
+        decoded = buf;
+      }
     } catch (e) {
       decoded = body;
     }

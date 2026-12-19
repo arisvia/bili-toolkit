@@ -1551,6 +1551,316 @@ console.log('\n[30] 悬浮窗在各种登录状态下都必须看得见（曾整
     s4
   );
 }
+
+console.log('\n[32] 删除最后一个账号清理旧版镜像，不再 via migrateLegacy 复活');
+{
+  const ctx = makeContext({
+    'b.cookie': B_COOKIE,
+    'b.lastAccount': { mid: '222', uname: 'VIP_B', vipStatus: 1, at: Date.now() },
+    ...seedPool([acc('idB', B_COOKIE, { mid: '222', uname: 'VIP_B', vipStatus: 1 })], { activeId: 'idB' })
+  });
+  const sw = await load('src/core/switcher.js', ctx);
+  const res = sw.forgetAccount('idB');
+  check('删除最后一个账号成功', res.ok === true && res.wasBorrow === true, res);
+  check('旧版 b.cookie 镜像已被清空', !ctx.__store.get('b.cookie'), ctx.__store.get('b.cookie'));
+  check('再次读取 overview 保持空池不复活', sw.overview().rows.length === 0, sw.overview().rows);
+}
+
+console.log('\n[33] 粘贴无 DedeUserID 的新 SESSDATA 探完 nav 后按 mid 自动合并去重');
+{
+  const ctx = makeContext(
+    seedPool([acc('old-id', B_COOKIE, { mid: '222', uname: 'VIP_B', label: '主力号', vipStatus: 1 })], {
+      activeId: 'old-id',
+      borrowId: 'old-id'
+    })
+  );
+  ctx.document.cookie = 'buvid3=dev3; DedeUserID=111';
+  ctx.GM_xmlhttpRequest = (opts) => {
+    const isB = String(opts.cookie || '').includes('b-sess-new');
+    opts.onload({
+      status: 200,
+      responseText: JSON.stringify({
+        code: 0,
+        data: isB
+          ? { mid: 222, uname: 'VIP_B', vipStatus: 1, vipType: 2, face: 'https://f/b.jpg' }
+          : { mid: 111, uname: 'A', vipStatus: 0, vipType: 0 }
+      }),
+      responseHeaders: ''
+    });
+  };
+  const sw = await load('src/core/switcher.js', ctx);
+  const r = await sw.saveAccount('SESSDATA=b-sess-new; bili_jct=b-csrf-new');
+  const o = sw.overview();
+  check('保存并探测新 SESSDATA 成功且标记为更新已有账号', r.ok === true && r.isNew === false, r);
+  check('池内按 mid 合并后仍只有 1 条记录', o.rows.length === 1, o.rows);
+  check('保留原账号自定义备注与借用绑定', o.rows[0].label === '主力号' && o.borrowId === r.id, o);
+}
+
+console.log(
+  '\n[34] 浏览器登录态与账号池双向同步（启动同步 / 30s 缓存失效 / GM.cookie.list 凭据回刷与一键入池）'
+);
+{
+  const OLD_A = 'SESSDATA=a-expired; DedeUserID=111; bili_jct=a-old-csrf';
+  const ctx = makeContext(
+    seedPool(
+      [
+        acc('idA', OLD_A, { mid: '111', uname: '旧昵称', vipStatus: 0, invalid: true }),
+        acc('idB', B_COOKIE, { mid: '222', uname: 'VIP_B', vipStatus: 1 })
+      ],
+      { activeId: 'idB' }
+    )
+  );
+  ctx.document.cookie = 'buvid3=dev3; DedeUserID=111; bili_jct=a-fresh-csrf';
+  ctx.__browserCookies.set('SESSDATA', { value: 'a-fresh-sess', domain: '.bilibili.com', httpOnly: true });
+  ctx.__browserCookies.set('bili_jct', { value: 'a-fresh-csrf', domain: '.bilibili.com' });
+  ctx.__browserCookies.set('DedeUserID', { value: '111', domain: '.bilibili.com' });
+  ctx.__browserCookies.set('sid', { value: 'a-fresh-sid', domain: '.bilibili.com' });
+
+  let navMid = 111;
+  let navVip = 1;
+  let navCalls = 0;
+  ctx.GM_xmlhttpRequest = (opts) => {
+    navCalls++;
+    opts.onload({
+      status: 200,
+      responseText: JSON.stringify({
+        code: 0,
+        data: navMid
+          ? {
+              mid: navMid,
+              uname: navMid === 111 ? '新昵称A' : navMid === 333 ? '新号C' : 'VIP_B',
+              face: 'https://f/new.jpg',
+              vipStatus: navVip,
+              vipType: navVip ? 2 : 0,
+              vipDueDate: navVip ? 4102444800000 : 0
+            }
+          : null
+      }),
+      responseHeaders: ''
+    });
+  };
+  const sw = await load('src/core/switcher.js', ctx);
+
+  // 1) 启动期同步对齐 activeId
+  const bootSync = sw.syncActiveFromCookie();
+  check('syncActiveFromCookie 立即对齐 activeId 到浏览器号', bootSync.changed === true, bootSync);
+
+  // 2) overviewAsync 自动回刷浏览器新鲜凭据（含 HttpOnly SESSDATA）并自愈 invalid
+  const o1 = await sw.overviewAsync();
+  const rowA = o1.rows.find((r) => r.mid === '111');
+  check('浏览器新鲜 SESSDATA 自动回刷并清除 invalid', !!rowA && !rowA.invalid && rowA.vip === true, rowA);
+  check(
+    '池内昵称同步更新且 isActive 与 browserMid 一致',
+    rowA.uname === '新昵称A' && rowA.isActive === true,
+    o1
+  );
+  const storedPool = ctx.__store.get('b.accounts');
+  const storedA = storedPool.accounts.find((a) => a.mid === '111');
+  check(
+    '池内实际 Cookie 已更新为新鲜 SESSDATA 与 sid',
+    storedA.cookie.includes('a-fresh-sess') && storedA.cookie.includes('a-fresh-sid'),
+    storedA.cookie
+  );
+
+  // 3) 30 秒缓存期内浏览器原地切到不在池内的新号 C（document.cookie 变化）→ 立即破缓存并可一键入池
+  navMid = 333;
+  navVip = 0;
+  ctx.document.cookie = 'buvid3=dev3; DedeUserID=333; bili_jct=c-csrf';
+  ctx.__browserCookies.set('SESSDATA', { value: 'c-sess', domain: '.bilibili.com', httpOnly: true });
+  ctx.__browserCookies.set('bili_jct', { value: 'c-csrf', domain: '.bilibili.com' });
+  ctx.__browserCookies.set('DedeUserID', { value: '333', domain: '.bilibili.com' });
+  const navBefore = navCalls;
+  const o2 = await sw.overviewAsync();
+  check('30s 内 cookie 变更立刻重查 nav', navCalls > navBefore, { navBefore, navCalls });
+  check(
+    '新号 C 经 GM.cookie.list 读到 HttpOnly SESSDATA 后 canAutoImport=true',
+    o2.browserMid === '333' && !o2.inPool && o2.canAutoImport === true,
+    o2
+  );
+
+  // 4) 30 秒内浏览器退出登录（DedeUserID 消失）→ 立即反映未登录，不残留旧 active
+  ctx.document.cookie = 'buvid3=dev3';
+  ctx.__browserCookies.clear();
+  navMid = 0;
+  const oSyncLogout = sw.overview();
+  check(
+    '退出登录后同步 overview 不再残留旧 browserMid',
+    oSyncLogout.browserMid === '' && oSyncLogout.rows.every((r) => !r.isActive),
+    oSyncLogout
+  );
+}
+
+console.log('\n[35] transport 显式 anonymous:true 在未传 cookie 时仍然生效');
+{
+  const ctx = makeContext();
+  let captured = null;
+  ctx.GM_xmlhttpRequest = (opts) => {
+    captured = opts;
+    opts.onload({ status: 200, responseText: '{"code":0}', responseHeaders: '' });
+  };
+  const tr = await load('src/core/transport.js', ctx);
+  await tr.httpRequest({
+    method: 'GET',
+    url: 'https://passport.bilibili.com/x/passport-login/web/qrcode/generate',
+    anonymous: true
+  });
+  check(
+    '未传 cookie 但显式 anonymous:true 时传递 anonymous:true',
+    captured && captured.anonymous === true,
+    captured
+  );
+}
+
+console.log('\n[36] saveAccount / testAccount 直接解析 JSON 与 12 列 TSV（绕过 UI 防抖也能导入）');
+{
+  const ctx = makeContext();
+  ctx.GM_xmlhttpRequest = (opts) => {
+    opts.onload({
+      status: 200,
+      responseText: JSON.stringify({ code: 0, data: { mid: 222, uname: 'VIP_B', vipStatus: 1, vipType: 2 } }),
+      responseHeaders: ''
+    });
+  };
+  const sw = await load('src/core/switcher.js', ctx);
+  const tsv =
+    'SESSDATA\tb-tsv-sess\t.bilibili.com\t/\t2027-01-01\t10\t✓\t✓\tLax\tMedium\n' +
+    'bili_jct\tb-tsv-csrf\t.bilibili.com\t/\t2027-01-01\t10\t\t✓\tLax\tMedium\n' +
+    'DedeUserID\t222\t.bilibili.com\t/\t2027-01-01\t3\t\t✓\tLax\tMedium';
+  const rTsv = await sw.saveAccount(tsv);
+  const saved = ctx.__store.get('b.accounts').accounts[0];
+  check(
+    '12 列 TSV 直接保存成功且仅保留 Name/Value',
+    rTsv.ok && saved.cookie.includes('SESSDATA=b-tsv-sess') && !saved.cookie.includes('.bilibili.com'),
+    saved && saved.cookie
+  );
+
+  const jsonStr = JSON.stringify([
+    { name: 'SESSDATA', value: 'b-json-sess' },
+    { name: 'bili_jct', value: 'b-json-csrf' },
+    { name: 'DedeUserID', value: '222' }
+  ]);
+  const rJson = await sw.testAccount(jsonStr);
+  check('Chrome JSON 格式直接仅验证成功', rJson.ok === true && rJson.account.mid === '222', rJson);
+}
+
+console.log('\n[37] 软登出校验：GM.cookie.delete 静默失效时必须回报 ok=false 放行原生退出');
+{
+  const ctx = makeContext();
+  ctx.__browserCookies.set('SESSDATA', { value: 'still-alive', domain: '.bilibili.com', httpOnly: true });
+  ctx.GM.cookie.delete = (_details, cb) => {
+    // 模拟管理器未授予 HttpOnly 权限时静默忽略 delete 但正常回调
+    if (cb) cb();
+  };
+  const bc = await load('src/core/browser-cookie.js', ctx);
+  const res = await bc.clearBrowserIdentityCookies();
+  check('SESSDATA 仍存在时 clearBrowserIdentityCookies 返回 ok=false', res.ok === false, res);
+}
+
+console.log('\n[38] overviewAsync 在途期间 invalidateBrowserWho 后旧 nav 响应不得污染缓存');
+{
+  const ctx = makeContext(
+    seedPool([acc('idA', A_COOKIE, { mid: '111', uname: 'A', vipStatus: 0 })], { activeId: 'idA' })
+  );
+  let resolveSlow = null;
+  ctx.GM_xmlhttpRequest = (opts) => {
+    if (!resolveSlow) {
+      new Promise((r) => {
+        resolveSlow = r;
+      }).then((mid) => {
+        opts.onload({
+          status: 200,
+          responseText: JSON.stringify({ code: 0, data: { mid, uname: 'U' + mid, vipStatus: 0 } }),
+          responseHeaders: ''
+        });
+      });
+    } else {
+      opts.onload({
+        status: 200,
+        responseText: JSON.stringify({ code: 0, data: { mid: 222, uname: 'NewB', vipStatus: 1 } }),
+        responseHeaders: ''
+      });
+    }
+  };
+  const sw = await load('src/core/switcher.js', ctx);
+  const p1 = sw.overviewAsync();
+  // 在第一个 nav 返回前切号并使缓存失效
+  ctx.document.cookie = 'buvid3=dev3; DedeUserID=222';
+  sw.invalidateBrowserWho();
+  resolveSlow(111);
+  await p1;
+  const o2 = await sw.overviewAsync();
+  check('失效后的旧响应未污染 browserWhoCache', o2.browserMid === '222', o2.browserMid);
+}
+
+console.log('\n[39] 加密备份保留并恢复 manual borrowId 与 activeId');
+{
+  const ctx1 = makeContext(
+    seedPool(
+      [
+        acc('idA', A_COOKIE, { mid: '111', uname: 'A', vipStatus: 0 }),
+        acc('idB', B_COOKIE, { mid: '222', uname: 'B', vipStatus: 1 })
+      ],
+      { activeId: 'idA', borrowId: 'idB' }
+    )
+  );
+  Object.assign(ctx1, {
+    crypto: globalThis.crypto,
+    btoa: globalThis.btoa,
+    atob: globalThis.atob,
+    TextEncoder: globalThis.TextEncoder,
+    TextDecoder: globalThis.TextDecoder,
+    Uint8Array: globalThis.Uint8Array
+  });
+  const sw1 = await load('src/core/switcher.js', ctx1);
+  const exp = await sw1.exportEncryptedBackup('pwd-1234');
+
+  const ctx2 = makeContext({});
+  Object.assign(ctx2, {
+    crypto: globalThis.crypto,
+    btoa: globalThis.btoa,
+    atob: globalThis.atob,
+    TextEncoder: globalThis.TextEncoder,
+    TextDecoder: globalThis.TextDecoder,
+    Uint8Array: globalThis.Uint8Array
+  });
+  const sw2 = await load('src/core/switcher.js', ctx2);
+  await sw2.importEncryptedBackup(exp.text, 'pwd-1234', { applySettings: true });
+  const o2 = sw2.overview();
+  check(
+    '导入备份后恢复手动借用锁定 borrowMode=manual 且指向 B',
+    o2.borrowMode === 'manual' && o2.rows.find((r) => r.id === o2.borrowId)?.mid === '222',
+    o2
+  );
+  check('导入备份后恢复 activeId 指向 A', o2.rows.find((r) => r.id === o2.activeId)?.mid === '111', o2);
+}
+
+console.log('\n[40] syncBrowserCredsIntoPool 不因缺 bili_jct 的局部读取覆盖健康完整账号');
+{
+  const ctx = makeContext(
+    seedPool([acc('idA', A_COOKIE, { mid: '111', uname: 'A', vipStatus: 0, invalid: false })], {
+      activeId: 'idA'
+    })
+  );
+  ctx.document.cookie = 'buvid3=dev3; DedeUserID=111';
+  ctx.__browserCookies.set('SESSDATA', { value: 'a-new-no-csrf', domain: '.bilibili.com', httpOnly: true });
+  ctx.__browserCookies.set('DedeUserID', { value: '111', domain: '.bilibili.com' });
+  ctx.GM_xmlhttpRequest = (opts) => {
+    opts.onload({
+      status: 200,
+      responseText: JSON.stringify({ code: 0, data: { mid: 111, uname: 'A', vipStatus: 0 } }),
+      responseHeaders: ''
+    });
+  };
+  const sw = await load('src/core/switcher.js', ctx);
+  await sw.overviewAsync();
+  const storedA = ctx.__store.get('b.accounts').accounts[0];
+  check(
+    '保留原有含 bili_jct 的完整凭据',
+    storedA.cookie.includes('bili_jct=a-csrf') && storedA.cookie.includes('SESSDATA=a-sess'),
+    storedA.cookie
+  );
+}
+
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);
   process.exit(1);
