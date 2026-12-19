@@ -17,6 +17,7 @@ import {
   overview,
   overviewAsync,
   readCookieMid,
+  invalidateBrowserWho,
   syncActiveFromCookie,
   saveAccount,
   testAccount,
@@ -1520,6 +1521,8 @@ export function mountPanel() {
       const curMid = readCookieMid();
       if (curMid === lastSeenCookieMid) return;
       lastSeenCookieMid = curMid;
+      invalidateBrowserWho();
+      resetCache();
       syncActiveFromCookie();
       dock.renderDot();
       overviewAsync()

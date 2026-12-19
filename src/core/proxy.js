@@ -16,8 +16,10 @@ import {
   getEffectiveCookie,
   hasCookie,
   getBCsrf,
-  resolveStrategy
+  resolveStrategy,
+  isBorrowSameAsBrowser
 } from './session.js';
+import { parseCookie } from './cookie.js';
 import { borrowAccountId, markInvalid, byId } from './accounts.js';
 import { signUrl, hasWbiSignature } from './wbi.js';
 import { patchJsonText, scoreCdnUrl, extractVipFromNav, extractMidFromNav } from './patch.js';
@@ -268,11 +270,23 @@ function stripCsrf(body) {
  * `originalBody` 是**没有注入 B 的 csrf** 的 body，专门给「参数被拒后退回原始参数重试」用。
  * 拿不到时为空串（GET 请求）。`originalUrl` 同理（borrow 源没有 csrf 时已删掉页面那个）。
  */
-async function prepare(ep, method, rawUrl, rawBody) {
+async function prepare(ep, method, rawUrl, rawBody, sameAsBrowser = false) {
   const url = new URL(rawUrl);
   applyQuality(ep, url);
 
-  const csrf = ep.csrf ? getBCsrf() : '';
+  let csrf = '';
+  if (ep.csrf) {
+    if (sameAsBrowser) {
+      let docCsrf = '';
+      try {
+        const dp = parseCookie((typeof document !== 'undefined' && document.cookie) || '');
+        docCsrf = dp.bili_jct || dp['bili-jct'] || '';
+      } catch {}
+      csrf = docCsrf || getBCsrf();
+    } else {
+      csrf = getBCsrf();
+    }
+  }
   if (csrf) {
     url.searchParams.set('csrf', csrf);
     url.searchParams.delete('csrf_token');
@@ -350,7 +364,22 @@ async function prepare(ep, method, rawUrl, rawBody) {
 /* ------------------------------------------------------------------ *
  * 发送（含策略重试）
  * ------------------------------------------------------------------ */
-async function sendWithB(method, url, headers, body, deadline) {
+async function sendWithB(method, url, headers, body, deadline, sameAsBrowser = false) {
+  if (sameAsBrowser) {
+    const remaining = deadline ? deadline - Date.now() : DEFAULTS.timeoutMs;
+    if (remaining <= 500) {
+      return { ok: false, status: 0, text: '', headersRaw: '', error: 'deadline-exceeded' };
+    }
+    // 同号时直接走浏览器原生 Cookie 罐：不设 anonymous:true、不覆盖 cookie，
+    // 既避免 HttpOnly SESSDATA 轮换后池内副本过期，也避开管理器丢弃自定义 Cookie 的兼容性问题。
+    return httpRequest({
+      method,
+      url,
+      headers,
+      body,
+      timeout: Math.min(DEFAULTS.timeoutMs, remaining)
+    });
+  }
   const cookie = getEffectiveCookie();
   const strategy = await resolveStrategy();
   const order = [strategy, ...STRATEGIES.map((_, i) => i).filter((i) => i !== strategy)];
@@ -556,6 +585,24 @@ export function matchesBorrowScope(ep, scope = store.getBorrowScope()) {
   return true;
 }
 
+/**
+ * 识别 B 站匿名/未登录态返回的 UGC playurl 指纹（findings §3）：
+ * `dash.video` 最高只有 32（480P），但 `quality` 仍虚报 >= 64 且 `support_formats` 仍列出 1080P+。
+ * 仅对普通视频（排除 pgc-/pugv- 试看）且参数已抬高时启用，避免误伤番剧/课程试看流。
+ */
+export function isAnonymousPlayurlResponse(ep, prep, summary) {
+  if (!ep || ep.kind !== 'video') return false;
+  const id = String(ep.id || '');
+  if (id.startsWith('pgc-') || id.startsWith('pugv-')) return false;
+  if (!prep || !prep.upgraded) return false;
+  if (!summary || !Array.isArray(summary.videoStreams) || !summary.videoStreams.length) return false;
+  const maxVidQ = summary.videoStreams.reduce((m, v) => Math.max(m, Number(v && v.id) || 0), 0);
+  const formats = Array.isArray(summary.formats) ? summary.formats : [];
+  return (
+    maxVidQ > 0 && maxVidQ <= 32 && Number(summary.quality) >= 64 && formats.some((q) => Number(q) >= 80)
+  );
+}
+
 export async function handleProxy(ep, msg) {
   const method = msg.method || 'GET';
   const ttl = store.getCacheTtl();
@@ -594,9 +641,10 @@ export async function handleProxy(ep, msg) {
       if (failover > 0 && deadline - Date.now() < 1500) break;
       const curBorrowId = borrowAccountId();
       if (curBorrowId) triedIds.add(curBorrowId);
+      const sameAsBrowser = isBorrowSameAsBrowser();
 
-      const prep = await prepare(ep, method, msg.url, msg.body);
-      let res = await sendWithB(method, prep.url, headers, prep.body, deadline);
+      const prep = await prepare(ep, method, msg.url, msg.body, sameAsBrowser);
+      let res = await sendWithB(method, prep.url, headers, prep.body, deadline, sameAsBrowser);
       let usedOriginalFallback = false;
 
       // 业务错误：签名/参数被拒则退回未抬高参数的原始请求再试一次
@@ -622,7 +670,8 @@ export async function handleProxy(ep, msg) {
           prep.originalUrl,
           buildHeaders(msg.headers, method),
           prep.originalBody,
-          deadline
+          deadline,
+          sameAsBrowser
         );
         json = parseJsonSafe(res.text);
       }
@@ -638,6 +687,10 @@ export async function handleProxy(ep, msg) {
         stats.proxyFail++;
         stats.lastError = `${ep.id} code=${json.code} ${json.message || ''}`;
         log.warn(`代理返回业务错误 ${ep.id}：code=${json.code} ${json.message || ''}`);
+        if (sameAsBrowser) {
+          // 同号走浏览器原生登录态，不凭瞬时页面错误把池内账号标死，直接回退原请求
+          return { passthrough: true };
+        }
         // -10403 默认不是「账号坏了」，必须经 nav 复核才允许标失效（见 shouldMarkAccountInvalid）。
         const confirmed = curBorrowId
           ? await shouldMarkAccountInvalid(json.code, json.message, curBorrowId, deadline)
@@ -654,6 +707,31 @@ export async function handleProxy(ep, msg) {
         return { passthrough: true };
       }
 
+      const rawSummary =
+        !sameAsBrowser && ep.kind === 'video' && prep.upgraded && !usedOriginalFallback
+          ? summarize(res.text)
+          : null;
+      if (!sameAsBrowser && rawSummary && isAnonymousPlayurlResponse(ep, prep, rawSummary)) {
+        stats.proxyFail++;
+        const msgErr = `${ep.id} 疑似匿名响应（仅 480P / quality=${rawSummary.quality}，借用 Cookie 可能未送达或已失效）`;
+        stats.lastError = msgErr;
+        log.warn(msgErr);
+        const v = curBorrowId
+          ? await verifyBorrowAccount(curBorrowId, deadline)
+          : { alive: true, vip: true, reason: 'no-id' };
+        if ((!v.alive || !v.vip) && curBorrowId) {
+          log.warn(`匿名 480P 经 nav 复核确认账号失效（${v.reason}），标记为失效`);
+          markInvalid(curBorrowId, `匿名响应 ${v.reason}`);
+          const nextBorrowId = borrowAccountId();
+          if (failover === 0 && nextBorrowId && !triedIds.has(nextBorrowId) && deadline - Date.now() > 1500) {
+            log.info(`已自动切换至备用账号重试 ${ep.id}`);
+            continue;
+          }
+        }
+        // 不缓存疑似匿名 480P 响应，交还页面走浏览器原生登录态播放
+        return { passthrough: true };
+      }
+
       const patched = patchJsonText(res.text, {
         patchVip: store.isPatchUi(),
         region: store.getRegion(),
@@ -663,13 +741,14 @@ export async function handleProxy(ep, msg) {
       });
       const summary = summarize(patched);
       const effectiveUpgraded = prep.upgraded && !usedOriginalFallback;
+      const viaTag = sameAsBrowser ? '，浏览器原生登录态' : '';
       stats.proxyOk++;
       stats.lastEndpoint = ep.id;
       stats.lastError = '';
       setCurrentMedia(ep.id, summary, false);
       recordMediaStreams(ep.id, patched, msg.url);
       log.info(
-        `代理成功 ${ep.id}${effectiveUpgraded ? '（已抬高画质参数' + (prep.signed ? '并重签 wbi）' : '）') : '（原始参数）'}` +
+        `代理成功 ${ep.id}${effectiveUpgraded ? '（已抬高画质参数' + (prep.signed ? '并重签 wbi' : '') + viaTag + '）' : '（原始参数' + viaTag + '）'}` +
           ` 画质=${summary.quality ?? '-'} 码流=${summary.videoStreams.length} 条` +
           (prep.note ? ` [${prep.note}]` : '')
       );

@@ -24,6 +24,7 @@ import {
   ensureMixinKey,
   syncLegacyMirror,
   identifyBrowserAccount,
+  setKnownBrowserMid,
   getEffectiveCookie,
   getBCsrf,
   hasCookie,
@@ -126,6 +127,7 @@ export function invalidateBrowserWho() {
   browserWhoGen++;
   overviewAsyncInflight = null;
   browserWhoCache = { at: 0, cookieMid: '', who: { ...EMPTY_WHO } };
+  setKnownBrowserMid('');
 }
 
 /**
@@ -492,6 +494,7 @@ export async function softLogout() {
   browserWhoGen++;
   overviewAsyncInflight = null;
   browserWhoCache = { at: Date.now(), cookieMid: '', who: { ...EMPTY_WHO } };
+  setKnownBrowserMid('');
   afterSwitch();
   syncLegacyMirror();
   log.info(TEXT.notify.softLogoutCleaned, result.removed);
@@ -664,6 +667,7 @@ async function runOverviewAsync() {
       );
     }
     browserWhoCache = { at: Date.now(), cookieMid: readCookieMid(), who: fetched };
+    setKnownBrowserMid(fetched.mid);
   }
   const who = browserWhoCache.who;
   const bc = await readBrowserIdentityCookies();

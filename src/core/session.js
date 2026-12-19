@@ -85,6 +85,38 @@ function today() {
   return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
+let knownBrowserMid = '';
+
+/** 同步最近一次由 nav 识别到的浏览器登录 mid（在 document.cookie 缺 DedeUserID 时兜底判定同号） */
+export function setKnownBrowserMid(mid) {
+  knownBrowserMid = String(mid || '');
+}
+
+/**
+ * 判断当前选中的借用账号是否与浏览器当前登录账号为同一人（同一 mid）。
+ *
+ * 同号时代理请求不应再走 `anonymous: true + 池内旧副本`：
+ * 若池内 SESSDATA 已轮换过期（而管理器无法读取 HttpOnly Cookie 自动刷新），
+ * 或管理器丢弃了自定义 Cookie 选项，都会把原本已登录的大会员请求变成匿名 480P。
+ */
+export function isBorrowSameAsBrowser() {
+  const b = resolveBorrow();
+  let borrowMid = b.account && b.account.mid ? String(b.account.mid) : '';
+  if (!borrowMid) {
+    try {
+      const raw = borrowCookie() || store.getLegacyCookie();
+      borrowMid = raw ? parseCookie(raw).DedeUserID || '' : '';
+    } catch {}
+  }
+  if (!borrowMid) return false;
+  let cookieMid = '';
+  try {
+    cookieMid = parseCookie((typeof document !== 'undefined' && document.cookie) || '').DedeUserID || '';
+  } catch {}
+  const browserMid = cookieMid || knownBrowserMid;
+  return !!browserMid && browserMid === borrowMid;
+}
+
 /**
  * 拿 mixinKey（用于 wbi 签名）。
  *
@@ -104,7 +136,8 @@ export function ensureMixinKey() {
 
   if (mixinKeyPromise) return mixinKeyPromise;
 
-  const effCookie = getEffectiveCookie();
+  const sameAsBrowser = isBorrowSameAsBrowser();
+  const effCookie = sameAsBrowser ? '' : getEffectiveCookie();
   const strategyIdx = Math.max(0, store.getStrategy());
   const tryAnonNav = () =>
     httpRequest({
@@ -117,17 +150,16 @@ export function ensureMixinKey() {
       .then((res) => {
         const keys = res.ok ? extractWbiKeys(parseJsonSafe(res.text)) : null;
         if (keys) return saveKeys(keys, 'nav-anon');
-        return fetchWbiImgEndpoint();
+        return fetchWbiImgEndpoint(sameAsBrowser);
       })
-      .catch(() => fetchWbiImgEndpoint());
+      .catch(() => fetchWbiImgEndpoint(sameAsBrowser));
 
   mixinKeyPromise = httpRequest({
     method: 'GET',
     url: NAV_URL,
     headers: { Referer: 'https://www.bilibili.com/' },
     timeout: 10000,
-    cookie: effCookie || undefined,
-    strategyIdx
+    ...(sameAsBrowser ? {} : { cookie: effCookie || undefined, strategyIdx })
   })
     .then((res) => {
       const json = parseJsonSafe(res.text);
@@ -154,14 +186,18 @@ function saveKeys(keys, via) {
 }
 
 /** 旧端点兜底（当前线上已 404，留着是为了形态再变时不至于彻底失联） */
-async function fetchWbiImgEndpoint() {
+async function fetchWbiImgEndpoint(sameAsBrowser = false) {
   const res = await httpRequest({
     method: 'GET',
     url: WBI_URL,
     headers: { Referer: 'https://www.bilibili.com/' },
     timeout: 8000,
-    cookie: getEffectiveCookie() || undefined,
-    strategyIdx: Math.max(0, store.getStrategy())
+    ...(sameAsBrowser
+      ? {}
+      : {
+          cookie: getEffectiveCookie() || undefined,
+          strategyIdx: Math.max(0, store.getStrategy())
+        })
   });
   const keys = extractWbiKeys(parseJsonSafe(res.text));
   if (!keys) {

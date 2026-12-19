@@ -2033,6 +2033,355 @@ console.log('\n[31] 后续代理成功后自动清除陈旧的 stats.lastError')
   });
 }
 
+console.log(
+  '\n[32] 同号借用走浏览器原生 Cookie 罐（跳过 anonymous/cookie 覆盖与策略探测，csrf 取最新浏览器值）'
+);
+{
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  // 模拟浏览器当前登录 999，且 bili_jct 已轮换为 fresh-csrf
+  ctx.document.cookie = 'buvid3=a-dev3; DedeUserID=999; bili_jct=fresh-csrf';
+  // 池里是同一个 mid=999，但 SESSDATA/bili_jct 均为旧副本，且标为 invalid，strategy 未探测(-1)
+  ctx.GM_setValue('b.strategy', -1);
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'self-vip',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'self-vip',
+        cookie: 'SESSDATA=stale-sessdata; DedeUserID=999; bili_jct=stale-csrf',
+        mid: '999',
+        uname: 'SELF_VIP',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: true,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  replies.set('https://api.bilibili.com/x/web-interface/nav', () => ({
+    text: JSON.stringify({
+      code: 0,
+      data: {
+        mid: 999,
+        vipStatus: 1,
+        wbi_img: {
+          img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+          sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png'
+        }
+      }
+    })
+  }));
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({
+      code: 0,
+      data: {
+        quality: 120,
+        dash: { video: [{ id: 120, codecid: 12, bandwidth: 8000000 }], audio: [] }
+      }
+    })
+  }));
+  replies.set('https://api.bilibili.com/ogv/player/playview', () => ({
+    text: JSON.stringify({
+      code: 0,
+      data: { video_info: { quality: 120, dash: { video: [{ id: 120 }], audio: [] } } }
+    })
+  }));
+
+  const api = await loadProxyModule(ctx);
+  const r = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1SELF&cid=1&qn=64&fnval=4048',
+    method: 'GET'
+  });
+  const navCalls = calls.filter((c) => c.url.includes('/x/web-interface/nav'));
+  const playCall = calls.find((c) => c.url.includes('/x/player/wbi/playurl'));
+  check('同号借用成功返回 4K', r.passthrough === false && JSON.parse(r.body).data.quality === 120, r);
+  check(
+    '同号 playurl 不设 cookie 且不设 anonymous:true',
+    !!playCall &&
+      playCall.cookie === undefined &&
+      playCall.anonymous !== true &&
+      !(playCall.headers && playCall.headers.Cookie),
+    playCall
+  );
+  check(
+    '同号 ensureMixinKey 也走浏览器原生 Cookie 且未触发多余策略探测',
+    navCalls.length === 1 && navCalls[0].cookie === undefined && navCalls[0].anonymous !== true,
+    navCalls
+  );
+
+  // POST 番剧端点 csrf 应优先取 document.cookie 的 fresh-csrf 而非池内旧 stale-csrf
+  await api.handleRequest({
+    url: 'https://api.bilibili.com/ogv/player/playview?ep_id=101&cid=202',
+    method: 'POST',
+    body: JSON.stringify({ ep_id: 101, csrf: 'old-page-csrf' })
+  });
+  const ogvCall = calls.find((c) => c.url.includes('/ogv/player/playview'));
+  check(
+    '同号 POST 番剧端点使用浏览器最新 bili_jct',
+    !!ogvCall &&
+      new URL(ogvCall.url).searchParams.get('csrf') === 'fresh-csrf' &&
+      JSON.parse(ogvCall.data).csrf === 'fresh-csrf' &&
+      ogvCall.cookie === undefined &&
+      ogvCall.anonymous !== true,
+    ogvCall
+  );
+
+  // 同号若返回 -101，不应改写池内账号的 invalid 状态，直接 passthrough
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'self-ok',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'self-ok',
+        cookie: 'SESSDATA=s; DedeUserID=999; bili_jct=stale-csrf',
+        mid: '999',
+        uname: 'SELF_OK',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({ code: -101, message: '账号未登录' })
+  }));
+  const rErr = await api.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1SELFERR&cid=9&qn=64',
+    method: 'GET'
+  });
+  check(
+    '同号遇到 -101 时回退 passthrough 且不污染池内 invalid 标记',
+    rErr.passthrough === true && ctx.GM_getValue('b.accounts').accounts[0].invalid === false,
+    ctx.GM_getValue('b.accounts').accounts[0]
+  );
+}
+
+console.log('\n[33] 跨号借用收到匿名 480P 指纹（video<=32, quality>=64, formats>=80）时的复核、切换与不缓存');
+{
+  // 场景 A：主号失效且有备用 VIP → 自动标失效并切换到备用 VIP 成功返回 4K
+  calls.length = 0;
+  replies.clear();
+  const ctxA = makeContext();
+  const B2_COOKIE = 'SESSDATA=b2-backup-vip; DedeUserID=888; bili_jct=b2-csrf';
+  ctxA.GM_setValue('b.strategy', 0);
+  ctxA.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'plain-a',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'plain-a',
+        cookie: 'SESSDATA=a-plain; DedeUserID=111; bili_jct=a-csrf',
+        mid: '111',
+        uname: 'A',
+        vipStatus: 0,
+        vipType: 0,
+        invalid: false,
+        checkedAt: Date.now()
+      },
+      {
+        id: 'vip-1',
+        cookie: B_COOKIE,
+        mid: '999',
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      },
+      {
+        id: 'vip-2',
+        cookie: B2_COOKIE,
+        mid: '888',
+        uname: 'VIP2',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  const bjToday = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  ctxA.GM_setValue('b.mixinKey', {
+    date: bjToday,
+    mixinKey: 'test-mixin-key-1234567890123456',
+    imgKey: 'a',
+    subKey: 'b'
+  });
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', (rec) => {
+    if (rec.cookie && rec.cookie.includes('b-secret')) {
+      return {
+        text: JSON.stringify({
+          code: 0,
+          data: {
+            quality: 64,
+            support_formats: [
+              { quality: 120 },
+              { quality: 80 },
+              { quality: 64 },
+              { quality: 32 },
+              { quality: 16 }
+            ],
+            dash: { video: [{ id: 32, codecid: 12, bandwidth: 213000 }], audio: [] }
+          }
+        })
+      };
+    }
+    return {
+      text: JSON.stringify({
+        code: 0,
+        data: {
+          quality: 120,
+          support_formats: [
+            { quality: 120 },
+            { quality: 80 },
+            { quality: 64 },
+            { quality: 32 },
+            { quality: 16 }
+          ],
+          dash: { video: [{ id: 120, codecid: 12, bandwidth: 8000000 }], audio: [] }
+        }
+      })
+    };
+  });
+  replies.set('https://api.bilibili.com/x/web-interface/nav', (rec) => {
+    if (rec.cookie && rec.cookie.includes('b-secret')) {
+      return { text: JSON.stringify({ code: -101, message: '账号未登录' }) };
+    }
+    return { text: JSON.stringify({ code: 0, data: { mid: 888, vipStatus: 1, vipType: 2 } }) };
+  });
+  const apiA = await loadProxyModule(ctxA);
+  const rA = await apiA.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1ANON1&cid=1&qn=64&fnval=4048',
+    method: 'GET'
+  });
+  const poolA = ctxA.GM_getValue('b.accounts');
+  check(
+    '跨号遇到匿名 480P 且 nav 确认失效时自动切换备用 VIP 返回 4K',
+    rA.passthrough === false && JSON.parse(rA.body).data.quality === 120,
+    rA
+  );
+  check('失效账号 vip-1 被标 invalid', poolA.accounts.find((a) => a.id === 'vip-1').invalid === true);
+  check('备用账号 vip-2 保持有效', poolA.accounts.find((a) => a.id === 'vip-2').invalid === false);
+
+  // 场景 B：无备用号且 nav 认为账号正常（例如管理器临时吞 Cookie）→ 不标失效、不缓存、回退 passthrough
+  calls.length = 0;
+  replies.clear();
+  const ctxB = makeContext();
+  ctxB.GM_setValue('b.strategy', 0);
+  ctxB.GM_setValue('b.mixinKey', {
+    date: bjToday,
+    mixinKey: 'test-mixin-key-1234567890123456',
+    imgKey: 'a',
+    subKey: 'b'
+  });
+  ctxB.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'vip-only',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'vip-only',
+        cookie: B_COOKIE,
+        mid: '999',
+        uname: 'VIP1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  let playHitsB = 0;
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => {
+    playHitsB++;
+    return {
+      text: JSON.stringify({
+        code: 0,
+        data: {
+          quality: 64,
+          support_formats: [
+            { quality: 120 },
+            { quality: 80 },
+            { quality: 64 },
+            { quality: 32 },
+            { quality: 16 }
+          ],
+          dash: { video: [{ id: 32, codecid: 12, bandwidth: 213000 }], audio: [] }
+        }
+      })
+    };
+  });
+  replies.set('https://api.bilibili.com/x/web-interface/nav', () => ({
+    text: JSON.stringify({ code: 0, data: { mid: 999, vipStatus: 1, vipType: 2 } })
+  }));
+  const apiB = await loadProxyModule(ctxB);
+  const rB1 = await apiB.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1ANON2&cid=2&qn=64&fnval=4048',
+    method: 'GET'
+  });
+  const rB2 = await apiB.handleRequest({
+    url: 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1ANON2&cid=2&qn=64&fnval=4048',
+    method: 'GET'
+  });
+  check(
+    '匿名 480P 且 nav 仍健康时回退 passthrough 且不标 invalid',
+    rB1.passthrough === true && ctxB.GM_getValue('b.accounts').accounts[0].invalid === false
+  );
+  check('匿名 480P 响应未被缓存（二次请求仍重新发起）', rB2.passthrough === true && playHitsB === 2, {
+    playHitsB
+  });
+
+  // 场景 C：pgc-/pugv- 试看端点不误判为匿名 480P
+  check(
+    'pgc-playurl-v2 试看响应不被误判为匿名指纹',
+    apiB.isAnonymousPlayurlResponse(
+      { id: 'pgc-playurl-v2', kind: 'video' },
+      { upgraded: true },
+      { quality: 64, formats: [120, 80, 64, 32], videoStreams: [{ id: 32 }] }
+    ) === false
+  );
+}
+
+console.log('\n[34] isBorrowSameAsBrowser 边界校验（空 mid、异号、knownBrowserMid 兜底）');
+{
+  const ctx = makeContext();
+  ctx.document.cookie = 'buvid3=a-dev3';
+  ctx.GM_setValue('b.accounts', {
+    v: 1,
+    activeId: 'u1',
+    borrowId: '',
+    accounts: [
+      {
+        id: 'u1',
+        cookie: 'SESSDATA=s1; DedeUserID=999; bili_jct=c1',
+        mid: '999',
+        uname: 'U1',
+        vipStatus: 1,
+        vipType: 2,
+        invalid: false,
+        checkedAt: Date.now()
+      }
+    ]
+  });
+  const ses = await loadPlainModule(ctx, 'src/core/session.js');
+  check(
+    'document.cookie 无 DedeUserID 且未记录 knownBrowserMid 时返回 false',
+    ses.isBorrowSameAsBrowser() === false
+  );
+  ses.setKnownBrowserMid('111');
+  check('knownBrowserMid 与借用 mid 不同时返回 false', ses.isBorrowSameAsBrowser() === false);
+  ses.setKnownBrowserMid('999');
+  check('knownBrowserMid 与借用 mid 相同时返回 true', ses.isBorrowSameAsBrowser() === true);
+  ses.setKnownBrowserMid('');
+  check('清空 knownBrowserMid 后恢复 false', ses.isBorrowSameAsBrowser() === false);
+}
+
 console.log('');
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);
