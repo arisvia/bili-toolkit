@@ -157,6 +157,18 @@ export function scoreCdnUrl(raw, cdnMode = 'auto') {
   return 0;
 }
 
+/** 提取媒体流 URL 的文件名键（不含域与查询参数），用于跨 CDN 镜像精确匹配实际播放流 */
+export function extractStreamFileKey(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return '';
+  try {
+    const u = new URL(rawUrl);
+    const parts = u.pathname.split('/').filter(Boolean);
+    return parts.length ? parts[parts.length - 1].toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
 function reorderStreamUrls(item, cdnMode = 'auto') {
   if (!item || typeof item !== 'object') return false;
   const baseKey =

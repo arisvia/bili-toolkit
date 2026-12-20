@@ -1,5 +1,5 @@
 import { NAME, NS, VERSION } from '../meta.js';
-import { scoreCdnUrl } from './patch.js';
+import { scoreCdnUrl, extractStreamFileKey } from './patch.js';
 
 /**
  * 日志与运行统计。
@@ -63,6 +63,15 @@ export function clearCurrentMedia() {
 }
 
 const CODEC_NAME = { 7: 'AVC', 12: 'HEVC', 13: 'AV1' };
+const AUDIO_ID_NAME = {
+  30216: '64K',
+  30232: '132K',
+  30280: '192K',
+  30250: '杜比全景声',
+  30255: '杜比全景声',
+  30251: 'Hi-Res'
+};
+const AUDIO_ID_RE = /-302(?:16|32|50|51|55|80)\.(?:m4s|mp4|flac)$/i;
 
 export function qualityName(q) {
   if (q === null || q === undefined) return '—';
@@ -81,6 +90,50 @@ export function inferCodecFromMime(raw) {
   if (/\b(hev|hvc|dvh|hevc|h265|h\.265)/.test(s)) return 12;
   if (/\b(avc|h264|h\.264)/.test(s)) return 7;
   return null;
+}
+
+function parseDataRateKbps(raw) {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return raw >= 100000 ? Math.floor(raw / 1000) : Math.round(raw);
+  }
+  if (typeof raw === 'string') {
+    const m = raw.match(/(\d+(?:\.\d+)?)\s*(mbps|kbps|bps|m\b|k\b)?/i);
+    if (!m) return 0;
+    const n = Number(m[1]);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    const unit = (m[2] || '').toLowerCase();
+    if (unit === 'mbps' || unit === 'm') return Math.round(n * 1000);
+    if (unit === 'bps') return Math.floor(n / 1000);
+    return n >= 100000 ? Math.floor(n / 1000) : Math.round(n);
+  }
+  return 0;
+}
+
+/**
+ * 解析 B 站播放器 getMediaInfo().playUrl（多条流以 `,https://` 拼接；查询参数 `orderid=0,3` 内含逗号）。
+ * 仅提取域名短名、文件名键与 `bw` 码率，不保留任何含签名/身份信息的查询参数。
+ */
+function parsePlayUrlStreams(rawPlayUrl) {
+  if (typeof rawPlayUrl !== 'string' || !rawPlayUrl) return [];
+  const parts = rawPlayUrl.split(/,(?=https?:\/\/)/i);
+  const out = [];
+  for (const part of parts) {
+    const s = part.trim();
+    if (!s) continue;
+    try {
+      const u = new URL(s);
+      const fileKey = extractStreamFileKey(u.href);
+      const h = normalizeHost(u.hostname);
+      const bwRaw = Number(u.searchParams.get('bw'));
+      const kbps = Number.isFinite(bwRaw) && bwRaw > 0 ? Math.floor(bwRaw / 1000) : 0;
+      const idMatch = fileKey.match(/-(\d{5})\.(?:m4s|mp4|flac)$/i);
+      const isAudioHint = AUDIO_ID_RE.test(fileKey);
+      const audioIdHint = isAudioHint && idMatch ? Number(idMatch[1]) : 0;
+      out.push({ fileKey, cdnHost: h.host, cdnScore: h.score, kbps, isAudioHint, audioIdHint });
+    } catch {}
+  }
+  return out;
 }
 
 function normalizeHost(rawHost) {
@@ -136,8 +189,16 @@ export function setCurrentMedia(epId, summary, cache) {
       width: v.width,
       height: v.height,
       cdnHost: v.cdnHost || '',
-      cdnScore: v.cdnScore !== undefined ? v.cdnScore : null
+      cdnScore: v.cdnScore !== undefined ? v.cdnScore : null,
+      fileKey: v.fileKey || ''
     })),
+    audioTracks: Array.isArray(summary && summary.audioTracks)
+      ? summary.audioTracks.map((a) => ({
+          id: Number(a.id) || 0,
+          bandwidth: Number(a.bandwidth) || 0,
+          fileKey: a.fileKey || ''
+        }))
+      : [],
     audioStreams: (summary && summary.audioStreams) || 0,
     audioLabel: (summary && summary.audioLabel) || '',
     cdnHost: (primary && primary.cdnHost) || (summary && summary.cdnHost) || '',
@@ -170,7 +231,20 @@ function firstPositive(...cands) {
 
 /** 读取页面播放器此刻真实播放状态（只读，不产生副作用） */
 export function readPlayerSnapshot() {
-  const out = { quality: 0, width: 0, height: 0, codec: null, kbps: 0, cdnHost: '', cdnScore: null };
+  const out = {
+    quality: 0,
+    width: 0,
+    height: 0,
+    codec: null,
+    kbps: 0,
+    cdnHost: '',
+    cdnScore: null,
+    videoFileKey: '',
+    audioFileKey: '',
+    audioId: 0,
+    audioKbps: 0,
+    playStreams: []
+  };
   let win = null;
   try {
     if (typeof unsafeWindow !== 'undefined' && unsafeWindow) win = unsafeWindow;
@@ -195,17 +269,45 @@ export function readPlayerSnapshot() {
           // 别名链两层必须对称，少一个就会在某种播放器形状下静默读到空
           const mime =
             mi.mimeType || mi.videoCodec || mi.codecs || vi.mimeType || vi.codecs || vi.codec || '';
-          const inferred = inferCodecFromMime(mime);
+          const inferred =
+            inferCodecFromMime(mime) ||
+            inferCodecFromMime(mi.videoDataRate) ||
+            inferCodecFromMime(vi.videoDataRate);
           if (inferred) out.codec = inferred;
-          const rate = Number(
-            mi.videoDataRate || mi.videoBitrate || vi.videoDataRate || vi.videoBitrate || 0
-          );
-          if (rate > 0) out.kbps = rate >= 100000 ? Math.round(rate / 1000) : Math.round(rate);
+          const rateKbps =
+            parseDataRateKbps(mi.videoDataRate) ||
+            parseDataRateKbps(mi.videoBitrate) ||
+            parseDataRateKbps(vi.videoDataRate) ||
+            parseDataRateKbps(vi.videoBitrate);
+          if (rateKbps > 0) out.kbps = rateKbps;
           const vHost = mi.videoHost || vi.host || '';
           if (vHost) {
             const h = normalizeHost(vHost);
             out.cdnHost = h.host;
             out.cdnScore = h.score;
+          }
+          // 4.10.x 播放器 getMediaInfo() 不再返回 mimeType/videoDataRate/videoHost，
+          // 而是以 playUrl 给出当前正在播的视频/音频直链（内含文件名键、CDN 节点与 bw 码率）
+          if (typeof mi.playUrl === 'string' && mi.playUrl) {
+            const playStreams = parsePlayUrlStreams(mi.playUrl);
+            if (playStreams.length) {
+              out.playStreams = playStreams;
+              const vStream = playStreams.find((x) => !x.isAudioHint) || null;
+              const aStream = playStreams.find((x) => x.isAudioHint) || null;
+              if (vStream) {
+                out.videoFileKey = vStream.fileKey;
+                if (!out.kbps && vStream.kbps > 0) out.kbps = vStream.kbps;
+                if (!out.cdnHost && vStream.cdnHost) {
+                  out.cdnHost = vStream.cdnHost;
+                  out.cdnScore = vStream.cdnScore;
+                }
+              }
+              if (aStream) {
+                out.audioFileKey = aStream.fileKey;
+                out.audioId = aStream.audioIdHint;
+                out.audioKbps = aStream.kbps;
+              }
+            }
           }
           // 宽高必须取自同一层，否则会得到一对来自不同来源的尺寸
           const tierOuter =
@@ -256,9 +358,23 @@ export function resolveLiveMedia(current = stats.current, snap = readPlayerSnaps
   if (!current) return null;
   const s = snap || {};
   const tracks = Array.isArray(current.tracks) ? current.tracks : [];
+  const audioTracks = Array.isArray(current.audioTracks) ? current.audioTracks : [];
+  const playStreams = Array.isArray(s.playStreams) ? s.playStreams : [];
   const maxQuality = current.maxQuality || current.quality || null;
 
-  let playingQ = s.quality > 0 ? s.quality : null;
+  const liveVideo =
+    playStreams.find((ps) => ps.fileKey && tracks.some((t) => t.fileKey && t.fileKey === ps.fileKey)) ||
+    playStreams.find((ps) => !ps.isAudioHint) ||
+    null;
+  const liveAudio =
+    playStreams.find((ps) => ps.fileKey && audioTracks.some((a) => a.fileKey && a.fileKey === ps.fileKey)) ||
+    playStreams.find((ps) => ps.isAudioHint) ||
+    null;
+
+  const vFileKey = (liveVideo && liveVideo.fileKey) || s.videoFileKey || '';
+  const matchedByFile = vFileKey ? tracks.find((t) => t.fileKey && t.fileKey === vFileKey) || null : null;
+
+  let playingQ = s.quality > 0 ? s.quality : matchedByFile && matchedByFile.id ? matchedByFile.id : null;
   if (!playingQ && s.width > 0 && s.height > 0 && tracks.length) {
     const resMatches = tracks.filter((t) => t.width === s.width && t.height === s.height);
     if (resMatches.length) {
@@ -269,8 +385,8 @@ export function resolveLiveMedia(current = stats.current, snap = readPlayerSnaps
   }
   if (!playingQ) playingQ = current.quality;
 
-  let matched = null;
-  if (tracks.length) {
+  let matched = matchedByFile;
+  if (!matched && tracks.length) {
     if (playingQ && s.codec) {
       matched = tracks.find((t) => t.id === playingQ && t.codec === s.codec) || null;
     }
@@ -291,15 +407,38 @@ export function resolveLiveMedia(current = stats.current, snap = readPlayerSnaps
   const width = s.width || (matched && matched.width) || (stdRes ? stdRes[0] : current.width);
   const height = s.height || (matched && matched.height) || (stdRes ? stdRes[1] : current.height);
   const codec = s.codec || (matched && matched.codec) || current.codec;
+  const liveVideoKbps = s.kbps > 0 ? s.kbps : liveVideo && liveVideo.kbps > 0 ? liveVideo.kbps : 0;
   const kbps =
-    s.kbps > 0 ? s.kbps : matched && matched.bandwidth ? Math.round(matched.bandwidth / 1000) : current.kbps;
-  const cdnHost = s.cdnHost || (matched && matched.cdnHost) || current.cdnHost;
+    liveVideoKbps > 0
+      ? liveVideoKbps
+      : matched && matched.bandwidth
+        ? Math.round(matched.bandwidth / 1000)
+        : current.kbps;
+  const cdnHost =
+    s.cdnHost || (liveVideo && liveVideo.cdnHost) || (matched && matched.cdnHost) || current.cdnHost;
   const cdnScore =
     s.cdnScore !== null && s.cdnScore !== undefined
       ? s.cdnScore
-      : matched && matched.cdnScore !== null && matched.cdnScore !== undefined
-        ? matched.cdnScore
-        : current.cdnScore;
+      : liveVideo && liveVideo.cdnScore !== null && liveVideo.cdnScore !== undefined
+        ? liveVideo.cdnScore
+        : matched && matched.cdnScore !== null && matched.cdnScore !== undefined
+          ? matched.cdnScore
+          : current.cdnScore;
+
+  let audioLabel = current.audioLabel || '';
+  const aFileKey = (liveAudio && liveAudio.fileKey) || s.audioFileKey || '';
+  const matchedAudio = aFileKey ? audioTracks.find((a) => a.fileKey && a.fileKey === aFileKey) || null : null;
+  const aId =
+    (matchedAudio && Number(matchedAudio.id)) || (liveAudio && liveAudio.audioIdHint) || s.audioId || 0;
+  const aKbps = (liveAudio && liveAudio.kbps > 0 ? liveAudio.kbps : 0) || s.audioKbps || 0;
+  if (aId || aKbps > 0) {
+    const baseAudio =
+      AUDIO_ID_NAME[aId] ||
+      (matchedAudio && matchedAudio.bandwidth ? Math.round(matchedAudio.bandwidth / 1000) + 'k' : '');
+    if (baseAudio && aKbps > 0) audioLabel = `${baseAudio} · ${aKbps}k`;
+    else if (baseAudio) audioLabel = baseAudio;
+    else if (aKbps > 0) audioLabel = `${aKbps}k`;
+  }
 
   return {
     ...current,
@@ -309,6 +448,7 @@ export function resolveLiveMedia(current = stats.current, snap = readPlayerSnaps
     height,
     codec,
     kbps,
+    audioLabel,
     cdnHost,
     cdnScore
   };

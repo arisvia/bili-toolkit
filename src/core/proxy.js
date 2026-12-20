@@ -22,7 +22,13 @@ import {
 import { parseCookie } from './cookie.js';
 import { borrowAccountId, markInvalid, byId } from './accounts.js';
 import { signUrl, hasWbiSignature } from './wbi.js';
-import { patchJsonText, scoreCdnUrl, extractVipFromNav, extractMidFromNav } from './patch.js';
+import {
+  patchJsonText,
+  scoreCdnUrl,
+  extractStreamFileKey,
+  extractVipFromNav,
+  extractMidFromNav
+} from './patch.js';
 import { cacheGet, cacheSet, cacheClear, cacheGeneration, coalesce, cacheInfo } from './cache.js';
 import { log, stats, setCurrentMedia } from './log.js';
 import { recordMediaStreams } from './stream-export.js';
@@ -78,6 +84,7 @@ export function summarize(text) {
 
     const videoStreams = [];
     const audioStreams = [];
+    const audioTracks = [];
     let primaryUrl = '';
     if (src.dash && Array.isArray(src.dash.video)) {
       for (const v of src.dash.video) {
@@ -93,14 +100,39 @@ export function summarize(text) {
           height: v.height,
           frameRate: v.frameRate || v.frame_rate,
           cdnHost: vCdn.host,
-          cdnScore: vCdn.score
+          cdnScore: vCdn.score,
+          fileKey: extractStreamFileKey(vUrl)
         });
       }
     }
     if (src.dash && Array.isArray(src.dash.audio)) {
       for (const a of src.dash.audio) {
-        if (a) audioStreams.push({ id: a.id, bandwidth: a.bandwidth });
+        if (!a) continue;
+        audioStreams.push({ id: a.id, bandwidth: a.bandwidth });
+        audioTracks.push({
+          id: Number(a.id) || 0,
+          bandwidth: Number(a.bandwidth) || 0,
+          fileKey: extractStreamFileKey(a.baseUrl || a.base_url || '')
+        });
       }
+    }
+    if (src.dash && src.dash.dolby && Array.isArray(src.dash.dolby.audio)) {
+      for (const da of src.dash.dolby.audio) {
+        if (!da) continue;
+        audioTracks.push({
+          id: Number(da.id) || 30250,
+          bandwidth: Number(da.bandwidth) || 0,
+          fileKey: extractStreamFileKey(da.baseUrl || da.base_url || '')
+        });
+      }
+    }
+    if (src.dash && src.dash.flac && src.dash.flac.audio) {
+      const fa = src.dash.flac.audio;
+      audioTracks.push({
+        id: Number(fa.id) || 30251,
+        bandwidth: Number(fa.bandwidth) || 0,
+        fileKey: extractStreamFileKey(fa.baseUrl || fa.base_url || '')
+      });
     }
 
     const rawFormats = Array.isArray(src.support_formats)
@@ -167,6 +199,7 @@ export function summarize(text) {
     return {
       quality: src.quality !== undefined ? src.quality : liveQuality,
       videoStreams,
+      audioTracks,
       audioStreams: audioStreams.length,
       audioLabel: bestAudioLabel(src.dash),
       cdnHost: cdn.host,

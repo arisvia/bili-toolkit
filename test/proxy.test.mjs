@@ -2382,6 +2382,131 @@ console.log('\n[34] isBorrowSameAsBrowser 边界校验（空 mid、异号、know
   check('清空 knownBrowserMid 后恢复 false', ses.isBorrowSameAsBrowser() === false);
 }
 
+console.log('\n[35] 4.10.x 真实 getMediaInfo().playUrl 解析（AVC 清单默认 vs 实播 AV1 + 音轨实时码率）');
+{
+  const ctx = makeContext();
+  const res = await esbuild.build({
+    stdin: {
+      contents: `export { summarize } from './src/core/proxy.js'; export { setCurrentMedia, readPlayerSnapshot, resolveLiveMedia, stats } from './src/core/log.js';`,
+      resolveDir: ROOT,
+      loader: 'js'
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'neutral',
+    target: 'es2022',
+    write: false,
+    logLevel: 'silent'
+  });
+  vm.createContext(ctx);
+  const mod = vm.runInContext(
+    `(function(){ const module={exports:{}}; const exports=module.exports;\n${res.outputFiles[0].text}\n;return module.exports; })()`,
+    ctx
+  );
+
+  // 清单中 4K 档位 AVC(3.9M) 排首位、AV1(1.4M) 排第二，且存在更高档 Hi-Res 音轨但播放器实际选了 30280
+  const sum = mod.summarize(
+    JSON.stringify({
+      code: 0,
+      data: {
+        quality: 120,
+        support_formats: [{ quality: 120 }, { quality: 116 }, { quality: 80 }],
+        dash: {
+          video: [
+            {
+              id: 120,
+              codecid: 7,
+              bandwidth: 3900000,
+              width: 3840,
+              height: 2160,
+              baseUrl:
+                'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/25/68/9001/9001-1-30120.m4s?bw=3900000'
+            },
+            {
+              id: 120,
+              codecid: 13,
+              bandwidth: 1414427,
+              width: 3840,
+              height: 2160,
+              baseUrl:
+                'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/25/68/9001/9001-1-100029.m4s?bw=1414427'
+            }
+          ],
+          audio: [
+            {
+              id: 30280,
+              bandwidth: 157729,
+              baseUrl:
+                'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/25/68/9001/9001-1-30280.m4s?bw=157729'
+            }
+          ],
+          flac: {
+            audio: {
+              id: 30251,
+              bandwidth: 1100000,
+              baseUrl:
+                'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/25/68/9001/9001-1-30251.m4s?bw=1100000'
+            }
+          }
+        }
+      }
+    })
+  );
+  mod.setCurrentMedia('video-playurl', sum, false);
+
+  // 模拟 4.10.21 播放器真实返回形状（注意 orderid=0,3 内含逗号）
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ oldA: null, nowA: 0, newA: 0, oldQ: null, nowQ: 120, newQ: 120, realQ: 120 }),
+      getMediaInfo: () => ({
+        playUrl:
+          'https://cn-zjjh-ct-04-06.bilivideo.com/upgcxcode/25/68/9001/9001-1-100029.m4s?bw=1414427&orderid=0,3,' +
+          'https://cn-zjjh-ct-04-03.bilivideo.com/upgcxcode/25/68/9001/9001-1-30280.m4s?bw=157729&orderid=0,3',
+        videoWidth: 3840,
+        videoHeight: 2160
+      })
+    }
+  };
+  const snap = mod.readPlayerSnapshot();
+  check(
+    'orderid=0,3 逗号不破坏 playUrl 双流拆分',
+    snap.playStreams.length === 2 &&
+      snap.videoFileKey === '9001-1-100029.m4s' &&
+      snap.audioFileKey === '9001-1-30280.m4s',
+    snap
+  );
+  check(
+    'playStreams 不保留任何查询参数或敏感凭证',
+    snap.playStreams.every((p) => !JSON.stringify(p).includes('orderid') && !JSON.stringify(p).includes('?')),
+    snap.playStreams
+  );
+  const live = mod.resolveLiveMedia(mod.stats.current, snap);
+  check(
+    '跨 CDN 镜像按文件名键准确匹配实播 AV1 而非清单首位 AVC',
+    live.codec === 13 && live.kbps === 1414 && live.cdnHost === 'cn-zjjh-ct-04-06' && live.cdnScore === 0,
+    live
+  );
+  check(
+    '实播音轨从 30280 文件名与 bw 解析为 192K · 157k（不误报清单最高 Hi-Res）',
+    live.audioLabel === '192K · 157k',
+    live.audioLabel
+  );
+
+  // 字符串 videoDataRate（如 "1414 Kbps [AV1]"）也应正常解析
+  ctx.unsafeWindow = {
+    player: {
+      getQuality: () => ({ realQ: 120 }),
+      getMediaInfo: () => ({ videoWidth: 3840, videoHeight: 2160, videoDataRate: '1414 Kbps [AV1]' })
+    }
+  };
+  const snapStr = mod.readPlayerSnapshot();
+  check(
+    '带单位字符串 videoDataRate 解析出 1414 与 AV1',
+    snapStr.kbps === 1414 && snapStr.codec === 13,
+    snapStr
+  );
+}
+
 console.log('');
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);
