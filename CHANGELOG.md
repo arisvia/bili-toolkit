@@ -3,6 +3,15 @@
 本项目所有显著变更均记录于此文件。
 版本格式遵循 [语义化版本 2.0.0 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v1.5.3] - 2026-12-26
+
+### 修复与优化
+- **4.10.x 实播流精准解析**：解析 `getMediaInfo().playUrl` 跨 CDN 文件名键与 `bw` 码率，准确显示实播编码、码率、节点与音轨规格。
+- **直播间 `/blanc/` 同源 iframe 自动接管**：在保留 `@noframes` 的前提下，宿主钩子自动接管 `live.bilibili.com/blanc/*` 同源 iframe 内的 `getRoomPlayInfo`/`playUrl`，常规直播间 URL 即可生效并在面板显示实播画质与节点；同步补齐 `g_qn_desc` 兜底与 `live-*` 覆盖视频状态。
+- **同号轮换凭据自动同步与防覆盖保护**：同时监听 `DedeUserID` 与 `bili_jct` 变化并在启动、切号前、软登出前零网络开销回刷最新凭据至账号池；管理器未授 HttpOnly 读权限时展示漂移告警并在切号前强制确认。
+- **精简临时会话 Cookie `sid`**：经服务端实测确认 `sid` 由 `/x/player/wbi/v2` 自动下发，账号池仅保留 4 个真实身份字段（`SESSDATA` / `bili_jct` / `DedeUserID` / `DedeUserID__ckMd5`），`sid` 移至 `SESSION_CLEAR_COOKIE_KEYS` 仅在切号与软登出时清理。
+- **代理、备份与体验修复**：修复 POST `-403` 退回重试误带 A 的 `csrf`；扩展 `estgoss`/`estgcos`/`estghw` 与 `.bilivideo.cn` 官源 CDN 识别；加密备份尊重信封 `iter`、保留 `checkedAt` 并校验设置枚举白名单；启动自动借用日志按 `borrowScope` 与同号状态过滤；修复扫码关闭面板停轮询、番剧标题后缀清洗、被动 `ssr-hydrate` 上报与 `ssStopTimer` 竞态，并升级 3-Tab 浏览器 Harness 夹具。
+
 ## [v1.5.2] - 2026-12-19
 
 ### 修复与优化
