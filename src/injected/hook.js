@@ -117,10 +117,10 @@ import { createPrefetcher } from './prefetch.js';
 
   /* ---------------- URL 匹配 ---------------- */
 
-  function toAbsolute(u) {
+  function toAbsolute(u, baseHref) {
     if (!u) return '';
     try {
-      return new URL(String(u), location.href).href;
+      return new URL(String(u), baseHref || location.href).href;
     } catch (e) {
       return '';
     }
@@ -347,8 +347,14 @@ import { createPrefetcher } from './prefetch.js';
       },
       set(v) {
         hydrateValue = effPatchVip() && v ? patchVipFlags(v) : v;
+        if (!effHidePlayinfo() && v && typeof v === 'object') {
+          reportPassiveMedia(location.href, v, 'ssr-hydrate');
+        }
       }
     });
+    if (!effHidePlayinfo() && hydrateValue && typeof hydrateValue === 'object') {
+      reportPassiveMedia(location.href, hydrateValue, 'ssr-hydrate');
+    }
   } catch (e) {}
 
   function patchInitialStateObj(s) {
@@ -399,20 +405,27 @@ import { createPrefetcher } from './prefetch.js';
   }
 
   let ssTimer = null;
+  let ssStopTimer = null;
   function updateSsHooks() {
     if (effPatchVip() || region !== 'off') {
-      if (!ssTimer) {
-        ssTimer = setInterval(patchSsUser, 200);
-        setTimeout(() => {
-          if (ssTimer) {
-            clearInterval(ssTimer);
-            ssTimer = null;
-          }
-        }, 30000);
+      if (!ssTimer) ssTimer = setInterval(patchSsUser, 200);
+      if (ssStopTimer) clearTimeout(ssStopTimer);
+      ssStopTimer = setTimeout(() => {
+        ssStopTimer = null;
+        if (ssTimer) {
+          clearInterval(ssTimer);
+          ssTimer = null;
+        }
+      }, 30000);
+    } else {
+      if (ssStopTimer) {
+        clearTimeout(ssStopTimer);
+        ssStopTimer = null;
       }
-    } else if (ssTimer) {
-      clearInterval(ssTimer);
-      ssTimer = null;
+      if (ssTimer) {
+        clearInterval(ssTimer);
+        ssTimer = null;
+      }
     }
   }
   updateSsHooks();
@@ -446,165 +459,267 @@ import { createPrefetcher } from './prefetch.js';
 
   /* ---------------- 网络拦截（XHR 与 fetch） ---------------- */
 
-  const origFetch = window.fetch;
-  const origOpen = XMLHttpRequest.prototype.open;
-  const origSend = XMLHttpRequest.prototype.send;
-  const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
-
-  XMLHttpRequest.prototype.open = function (method, url) {
-    this.__biliVip = {
-      method: String(method || 'GET').toUpperCase(),
-      url: toAbsolute(typeof url === 'string' ? url : (url && url.href) || ''),
-      headers: {},
-      handled: false
+  function createNetWrappers(targetWin, isTop) {
+    const XhrCtor = targetWin.XMLHttpRequest;
+    const origFetch = targetWin.fetch;
+    const origOpen = XhrCtor.prototype.open;
+    const origSend = XhrCtor.prototype.send;
+    const origSetHeader = XhrCtor.prototype.setRequestHeader;
+    const respWin = isTop ? null : targetWin;
+    const baseHref = () => {
+      if (isTop) return location.href;
+      try {
+        return targetWin.location.href || location.href;
+      } catch (e) {
+        return location.href;
+      }
     };
-    return origOpen.apply(this, arguments);
-  };
+    const skipPage = () => isTop && isHomePath();
 
-  XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
-    if (this.__biliVip) this.__biliVip.headers[String(k)] = String(v);
-    return origSetHeader.call(this, k, v);
-  };
-
-  XMLHttpRequest.prototype.send = function (body) {
-    const st = this.__biliVip;
-    if (!st || st.handled) return origSend.apply(this, arguments);
-
-    if (softLogout && isLogoutTarget(st.url, st.method)) {
-      st.handled = true;
-      const self0 = this;
-      callSandbox({ type: 'logout', method: st.method, url: st.url }).then((res) => {
-        if (res && !res.passthrough && res.body !== undefined) {
-          emulateXhr(self0, res, st.url);
-          return;
-        }
-        origSend.call(self0, body);
-      });
-      return;
+    function open(method, url) {
+      this.__biliVip = {
+        method: String(method || 'GET').toUpperCase(),
+        url: toAbsolute(typeof url === 'string' ? url : (url && url.href) || '', baseHref()),
+        headers: {},
+        handled: false
+      };
+      return origOpen.apply(this, arguments);
     }
 
-    if (!isHomePath() && isSandboxTarget(st.url, st.method)) {
-      st.handled = true;
+    function setRequestHeader(k, v) {
+      if (this.__biliVip) this.__biliVip.headers[String(k)] = String(v);
+      return origSetHeader.call(this, k, v);
+    }
+
+    function send(body) {
+      const st = this.__biliVip;
+      if (!st || st.handled) return origSend.apply(this, arguments);
+
+      if (softLogout && isLogoutTarget(st.url, st.method)) {
+        st.handled = true;
+        const self0 = this;
+        callSandbox({ type: 'logout', method: st.method, url: st.url }).then((res) => {
+          if (res && !res.passthrough && res.body !== undefined) emulateXhr(self0, res, st.url, respWin);
+          else origSend.call(self0, body);
+        });
+        return;
+      }
+
+      if (!skipPage() && isSandboxTarget(st.url, st.method)) {
+        st.handled = true;
+        const self = this;
+        callSandbox({
+          method: st.method,
+          url: st.url,
+          headers: st.headers,
+          body: body ? serializeBody({ body }, null) : ''
+        }).then((res) => {
+          if (res && !res.passthrough && res.body !== undefined) {
+            emulateXhr(self, res, st.url, respWin);
+            return;
+          }
+          if (isTop && !effCanBorrow()) passthroughBeforeBorrow = true;
+          if (typeof self.addEventListener === 'function') {
+            self.addEventListener('load', () => {
+              try {
+                if (self.status >= 200 && self.status < 300) {
+                  const text =
+                    !self.responseType || self.responseType === 'text'
+                      ? self.responseText
+                      : self.responseType === 'json' && self.response
+                        ? self.response
+                        : '';
+                  if (text) reportPassiveMedia(st.url, text, 'passthrough');
+                }
+              } catch (e) {}
+            });
+          }
+          origSend.call(self, body);
+        });
+        return;
+      }
+
+      if (!skipPage() && (effPatchVip() || region !== 'off') && isLocalTarget(st.url)) {
+        st.handled = true;
+        const self2 = this;
+        const reqInit = { method: st.method, headers: st.headers, credentials: 'include' };
+        if (body && st.method !== 'GET' && st.method !== 'HEAD') reqInit.body = body;
+        origFetch
+          .call(targetWin, st.url, reqInit)
+          .then((resp) => {
+            if (!resp || !resp.ok) throw new Error('bad response');
+            const headersRaw = serializeRespHeaders(resp.headers);
+            return resp
+              .clone()
+              .text()
+              .then((text) => ({
+                status: resp.status || 200,
+                statusText: resp.statusText || 'OK',
+                headersRaw,
+                text
+              }));
+          })
+          .then(({ status, statusText, headersRaw, text }) => {
+            emulateXhr(self2, { status, statusText, body: patchLocal(text), headersRaw }, st.url, respWin);
+          })
+          .catch(() => origSend.call(self2, body));
+        return;
+      }
+
+      return origSend.apply(this, arguments);
+    }
+
+    function fetchWrap(input, init) {
       const self = this;
-      callSandbox({
-        method: st.method,
-        url: st.url,
-        headers: st.headers,
-        body: body ? serializeBody({ body }, null) : ''
-      }).then((res) => {
-        if (res && !res.passthrough && res.body !== undefined) {
-          emulateXhr(self, res, st.url);
-          return;
-        }
-        if (!effCanBorrow()) passthroughBeforeBorrow = true;
-        if (typeof self.addEventListener === 'function') {
-          self.addEventListener('load', () => {
+      const args = arguments;
+      const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      const url = toAbsolute(
+        typeof input === 'string' ? input : (input && (input.url || input.href)) || '',
+        baseHref()
+      );
+
+      if (softLogout && isLogoutTarget(url, method)) {
+        return callSandbox({ type: 'logout', method, url }).then((res) =>
+          res && !res.passthrough && res.body !== undefined
+            ? makeResponse(res, url, respWin)
+            : origFetch.apply(self, args)
+        );
+      }
+
+      if (!skipPage() && isSandboxTarget(url, method)) {
+        return callSandbox({
+          method,
+          url,
+          headers: serializeHeaders((init && init.headers) || (input && input.headers)),
+          body: serializeBody(init, input)
+        }).then((res) => {
+          if (res && !res.passthrough && res.body !== undefined) return makeResponse(res, url, respWin);
+          if (isTop && !effCanBorrow()) passthroughBeforeBorrow = true;
+          return origFetch.apply(self, args).then((resp) => {
             try {
-              if (self.status >= 200 && self.status < 300) {
-                const text =
-                  !self.responseType || self.responseType === 'text'
-                    ? self.responseText
-                    : self.responseType === 'json' && self.response
-                      ? self.response
-                      : '';
-                if (text) reportPassiveMedia(st.url, text, 'passthrough');
+              if (resp && resp.ok && typeof resp.clone === 'function') {
+                resp
+                  .clone()
+                  .text()
+                  .then((t) => reportPassiveMedia(url, t, 'passthrough'))
+                  .catch(() => {});
               }
             } catch (e) {}
+            return resp;
           });
-        }
-        origSend.call(self, body);
-      });
-      return;
-    }
+        });
+      }
 
-    if (!isHomePath() && (effPatchVip() || region !== 'off') && isLocalTarget(st.url)) {
-      st.handled = true;
-      const self2 = this;
-      const reqInit = {
-        method: st.method,
-        headers: st.headers,
-        credentials: 'include'
-      };
-      if (body && st.method !== 'GET' && st.method !== 'HEAD') reqInit.body = body;
-      origFetch(st.url, reqInit)
-        .then((resp) => {
-          if (!resp || !resp.ok) throw new Error('bad response');
-          const status = resp.status || 200;
-          const statusText = resp.statusText || 'OK';
+      if (!skipPage() && (effPatchVip() || region !== 'off') && isLocalTarget(url)) {
+        return origFetch.apply(self, args).then((resp) => {
+          if (!resp || !resp.ok) return resp;
           const headersRaw = serializeRespHeaders(resp.headers);
           return resp
             .clone()
             .text()
-            .then((text) => ({ status, statusText, headersRaw, text }));
-        })
-        .then(({ status, statusText, headersRaw, text }) => {
-          emulateXhr(self2, { status, statusText, body: patchLocal(text), headersRaw }, st.url);
-        })
-        .catch(() => {
-          origSend.call(self2, body);
-        });
-      return;
-    }
-
-    return origSend.apply(this, arguments);
-  };
-
-  window.fetch = function (input, init) {
-    const self = this;
-    const args = arguments;
-    const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-    const url = toAbsolute(typeof input === 'string' ? input : (input && (input.url || input.href)) || '');
-
-    if (softLogout && isLogoutTarget(url, method)) {
-      return callSandbox({ type: 'logout', method, url }).then((res) => {
-        if (res && !res.passthrough && res.body !== undefined) return makeResponse(res, url);
-        return origFetch.apply(self, args);
-      });
-    }
-
-    if (!isHomePath() && isSandboxTarget(url, method)) {
-      return callSandbox({
-        method,
-        url,
-        headers: serializeHeaders((init && init.headers) || (input && input.headers)),
-        body: serializeBody(init, input)
-      }).then((res) => {
-        if (res && !res.passthrough && res.body !== undefined) return makeResponse(res, url);
-        if (!effCanBorrow()) passthroughBeforeBorrow = true;
-        return origFetch.apply(self, args).then((resp) => {
-          try {
-            if (resp && resp.ok && typeof resp.clone === 'function') {
-              resp
-                .clone()
-                .text()
-                .then((t) => reportPassiveMedia(url, t, 'passthrough'))
-                .catch(() => {});
-            }
-          } catch (e) {}
-          return resp;
-        });
-      });
-    }
-
-    if (!isHomePath() && (effPatchVip() || region !== 'off') && isLocalTarget(url)) {
-      return origFetch.apply(self, args).then((resp) => {
-        if (!resp || !resp.ok) return resp;
-        const headersRaw = serializeRespHeaders(resp.headers);
-        return resp
-          .clone()
-          .text()
-          .then((t) =>
-            makeResponse(
-              { body: patchLocal(t), status: resp.status, statusText: resp.statusText, headersRaw },
-              url
+            .then((t) =>
+              makeResponse(
+                { body: patchLocal(t), status: resp.status, statusText: resp.statusText, headersRaw },
+                url,
+                respWin
+              )
             )
-          )
-          .catch(() => resp);
-      });
+            .catch(() => resp);
+        });
+      }
+
+      return origFetch.apply(self, args);
     }
 
-    return origFetch.apply(self, args);
-  };
+    return { open, setRequestHeader, send, fetch: fetchWrap };
+  }
+
+  const mainNet = createNetWrappers(window, true);
+  XMLHttpRequest.prototype.open = mainNet.open;
+  XMLHttpRequest.prototype.setRequestHeader = mainNet.setRequestHeader;
+  XMLHttpRequest.prototype.send = mainNet.send;
+  window.fetch = mainNet.fetch;
+
+  /* ---------------- 直播 /blanc/ 同源 iframe 接管 ---------------- */
+
+  function hookLiveFrameWindow(cw) {
+    try {
+      if (!cw || cw === window || cw.__biliVipLiveHooked) return false;
+      const loc = cw.location;
+      if (!loc || loc.hostname !== 'live.bilibili.com' || String(loc.pathname || '').indexOf('/blanc/') !== 0)
+        return false;
+      if (!cw.XMLHttpRequest || !cw.XMLHttpRequest.prototype || typeof cw.fetch !== 'function') return false;
+      cw.__biliVipLiveHooked = true;
+      const fNet = createNetWrappers(cw, false);
+      cw.XMLHttpRequest.prototype.open = fNet.open;
+      cw.XMLHttpRequest.prototype.setRequestHeader = fNet.setRequestHeader;
+      cw.XMLHttpRequest.prototype.send = fNet.send;
+      cw.fetch = fNet.fetch;
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function startLiveFrameBridge() {
+    let frameTimer = null;
+    const scanFrames = () => {
+      let hookedAny = false;
+      try {
+        const frames = document.getElementsByTagName('iframe');
+        for (let i = 0; i < frames.length; i++) {
+          const f = frames[i];
+          if (!f) continue;
+          if (!f.__biliVipLoadBound && typeof f.addEventListener === 'function') {
+            f.__biliVipLoadBound = true;
+            f.addEventListener('load', () => {
+              try {
+                hookLiveFrameWindow(f.contentWindow);
+              } catch (e) {}
+            });
+          }
+          if (hookLiveFrameWindow(f.contentWindow)) hookedAny = true;
+        }
+      } catch (e) {}
+      if (hookedAny && frameTimer) {
+        clearInterval(frameTimer);
+        frameTimer = null;
+      }
+      return hookedAny;
+    };
+
+    const attachObserver = () => {
+      try {
+        if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+          const mo = new MutationObserver(scanFrames);
+          mo.observe(document.documentElement, { childList: true, subtree: true });
+        }
+      } catch (e) {}
+    };
+
+    if (!scanFrames()) {
+      let tries = 0;
+      frameTimer = setInterval(() => {
+        tries++;
+        if (scanFrames() || tries >= 600) {
+          if (frameTimer) {
+            clearInterval(frameTimer);
+            frameTimer = null;
+          }
+        }
+      }, 25);
+    }
+    if (typeof document !== 'undefined' && document.documentElement) {
+      attachObserver();
+    } else if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('DOMContentLoaded', () => {
+        scanFrames();
+        attachObserver();
+      });
+    }
+  }
+
+  if (isLiveHost()) startLiveFrameBridge();
 
   /* ---------------- 预热与握手 ---------------- */
 

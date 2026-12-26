@@ -522,6 +522,12 @@ console.log('\n[4] 加固项：URL 转义、编码偏好保留、合集防误判
     detected.pageIndex === 1 && detected.cid === '9001',
     detected
   );
+
+  // 4.5 真实番剧页 <title> 后缀清洗
+  sbCol.ctx.document.title = '新米奇妙妙屋 第一季第4集-番剧-高清正版在线观看-bilibili-哔哩哔哩';
+  sbCol.ctx.document.querySelector = () => null;
+  const cleanedTitle = expCol.getPageVideoTitle({ bvid: '', cid: '', epId: '8557752', pageIndex: 1 });
+  check('番剧标题后缀被完整清洗', cleanedTitle === '新米奇妙妙屋 第一季第4集', cleanedTitle);
 }
 
 console.log('');

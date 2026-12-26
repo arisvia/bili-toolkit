@@ -4,7 +4,7 @@
  *   npm run verify:local -- --bvid=BV1xxxxxxxx
  *
  * Cookie 来源（按优先级）：
- *   1. 环境变量 BILI_A / BILI_B
+ *   1. 环境变量 BILI_COOKIE_A / BILI_COOKIE_B
  *   2. 项目根目录的 .verify.local.json（已在 .gitignore 中）
  *
  * 输出会自动脱敏（不打印任何 Cookie、mid 打码），你可以把结果贴给别人看。
@@ -134,7 +134,7 @@ if (!pb.DedeUserID) warnB.push('DedeUserID 缺失');
 if (!pb.buvid3 && !pb.buvid4) warnB.push('buvid3/buvid4 缺失（可能 -412）');
 if (!pb.bili_jct) warnB.push('bili_jct 缺失（番剧 OGV 会失败）');
 if (warnB.length)
-  console.log(`  ⚠ B 建议补齐：${warnB.join('、')} —— 跑 npm run probe:cookie 可实测各字段作用`);
+  console.log(`  ⚠ B 建议补齐：${warnB.join('、')} —— 跑 npm run verify:cookie 可实测各字段作用`);
 if (pa.SESSDATA === pb.SESSDATA) {
   console.error('\n✖ A 和 B 的 SESSDATA 相同，请确认贴的是两个不同账号。\n');
   process.exit(2);

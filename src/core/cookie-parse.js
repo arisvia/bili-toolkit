@@ -27,7 +27,7 @@ export const TIERS = {
   'bili-jct': { tier: 'ogv', label: '番剧必需' },
   DedeUserID: { tier: 'identity', label: '切号必需' },
   DedeUserID__ckMd5: { tier: 'identity', label: '切号必需' },
-  sid: { tier: 'identity', label: '切号必需' },
+  sid: { tier: 'auto', label: '浏览器自带' },
   buvid3: { tier: 'auto', label: '浏览器自带' },
   buvid4: { tier: 'auto', label: '浏览器自带' },
   bili_ticket: { tier: 'auto', label: '浏览器自带' },
@@ -39,7 +39,7 @@ export const TIERS = {
 };
 
 /** 身份字段：借用与切号都用得到，默认全选 */
-const IDENTITY_FIELDS = ['SESSDATA', 'DedeUserID', 'DedeUserID__ckMd5', 'bili_jct', 'bili-jct', 'sid'];
+const IDENTITY_FIELDS = ['SESSDATA', 'DedeUserID', 'DedeUserID__ckMd5', 'bili_jct', 'bili-jct'];
 
 /** 最小集：只够借用（番剧要 csrf） */
 export const MINIMAL = ['SESSDATA', 'bili_jct', 'bili-jct'];
@@ -189,12 +189,13 @@ export function helperHelp() {
     '【会保存的】',
     '· SESSDATA —— 登录态。HttpOnly，document.cookie 拿不到，',
     '  只能从 DevTools 面板复制，没有替代方案。',
-    '· DedeUserID / DedeUserID__ckMd5 / sid —— 只有切号才用得上，',
+    '· DedeUserID / DedeUserID__ckMd5 —— 只有切号才用得上，',
     '  缺了切号后前端认不出「我是谁」。',
     '· bili_jct —— 番剧 OGV 必需（POST 版 playview/playurl 要用 csrf）。',
     '  它无法从 SESSDATA 推导，只能一起复制。',
     '',
     '【不保存的】',
+    '· sid —— 会话 Cookie，访问 /x/player/wbi/v2 时服务端会自动重发，切号时仍会顺带清理。',
     '· buvid3 / buvid4 / bili_ticket / buvid_fp 等设备字段。',
     '  实测逐个删掉对接口毫无影响（SESSDATA 单独就是 4K），',
     '  而且它们属于浏览器这台设备，不属于任何账号 ——',

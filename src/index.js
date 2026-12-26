@@ -16,13 +16,14 @@ import { setDebug, log, printBanner } from './core/log.js';
 import { TEXT } from './core/text.js';
 import { mountPanel, refreshPanel } from './ui/panel.js';
 import { registerMenus } from './ui/menu.js';
-import { cookieProblem, ensureMixinKey, hasCookie } from './core/session.js';
-import { pool, resolveBorrow } from './core/accounts.js';
+import { cookieProblem, ensureMixinKey, hasCookie, isBorrowSameAsBrowser } from './core/session.js';
+import { activeAccount, pool, resolveBorrow } from './core/accounts.js';
 import {
   restorePlaybackProgress,
   invalidateBrowserWho,
   autoReprobe,
-  syncActiveFromCookie
+  syncActiveFromCookie,
+  syncBrowserSessionToPool
 } from './core/switcher.js';
 function randomToken() {
   const buf = new Uint32Array(4);
@@ -45,6 +46,23 @@ function isBangumiPlayPage() {
     );
   } catch (e) {
     return false;
+  }
+}
+
+function pageMatchesBorrowScope(scope) {
+  try {
+    if (typeof location === 'undefined') return true;
+    const host = location.hostname || '';
+    const path = location.pathname || '';
+    if ((!host || host === 'www.bilibili.com') && (path === '/' || path === '/index.html')) return false;
+    if (!scope || scope === 'all') return true;
+    if (host === 'live.bilibili.com') return false;
+    const bangumi = path.startsWith('/bangumi/play/');
+    if (scope === 'ogv') return bangumi;
+    if (scope === 'video') return !bangumi;
+    return true;
+  } catch (e) {
+    return true;
   }
 }
 
@@ -106,6 +124,13 @@ function boot() {
     pushConfig(liveConfig());
     warmMixin();
     healAccounts();
+    setTimeout(() => {
+      syncBrowserSessionToPool()
+        .then((r) => {
+          if (r && r.synced) refreshPanel();
+        })
+        .catch(() => {});
+    }, 2500);
   } else if (store.isEnabled()) {
     // 部分脚本管理器在 document-start 首次读取 GM 存储时缓存尚未就绪，
     // hasCookie() 可能短暂为 false。静默轮询最多 15 秒（60 × 250ms），
@@ -173,7 +198,10 @@ function boot() {
     else {
       // 借用源与当前身份不一致时主动说明，否则用户会以为会员失效了
       const b = resolveBorrow();
-      if (b.mode === 'auto' && b.account) {
+      const active = activeAccount();
+      const borrowedFromOther =
+        !!b.account && (!active || b.account.id !== active.id) && !isBorrowSameAsBrowser();
+      if (b.mode === 'auto' && borrowedFromOther && pageMatchesBorrowScope(store.getBorrowScope())) {
         setTimeout(
           () =>
             log.info(TEXT.startup.autoBorrow, b.account.uname || b.account.mid, TEXT.startup.autoBorrowTail),

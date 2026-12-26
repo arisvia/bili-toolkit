@@ -29,12 +29,12 @@ function subtleCrypto() {
   return c;
 }
 
-async function deriveKey(password, salt, usage) {
+async function deriveKey(password, salt, usage, iterations = PBKDF2_ITERATIONS) {
   const c = subtleCrypto();
   const enc = new TextEncoder();
   const baseKey = await c.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
   return c.subtle.deriveKey(
-    { name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
     baseKey,
     { name: 'AES-GCM', length: 256 },
     false,
@@ -95,7 +95,9 @@ export async function decryptBackup(rawText, password) {
   const salt = fromBase64(env.salt);
   const iv = fromBase64(env.iv);
   const cipher = fromBase64(env.data);
-  const key = await deriveKey(pwd, salt, 'decrypt');
+  const iter =
+    Number.isInteger(env.iter) && env.iter >= 10000 && env.iter <= 2000000 ? env.iter : PBKDF2_ITERATIONS;
+  const key = await deriveKey(pwd, salt, 'decrypt', iter);
   let plainBuf;
   try {
     plainBuf = await c.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipher);

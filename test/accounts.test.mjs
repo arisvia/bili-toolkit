@@ -311,7 +311,7 @@ console.log('\n[9] 探测缓存过期判定');
   check('null 不需要重探', api.needsProbe(null) === false);
 }
 
-console.log('\n[10] 切换登录态：SESSDATA / bili_jct / sid 一起换');
+console.log('\n[10] 切换登录态：SESSDATA / bili_jct / DedeUserID 一起换，临时 sid 仅清理不写入');
 {
   const ctx = makeContext(
     seedPool([acc('idA', A_COOKIE, { mid: '111', uname: 'A', vipStatus: 0 })], { activeId: 'idA' })
@@ -328,10 +328,9 @@ console.log('\n[10] 切换登录态：SESSDATA / bili_jct / sid 一起换');
   const bc = ctx.__browserCookies;
   check('SESSDATA 已换成 B', bc.get('SESSDATA').value === 'b-sess', bc.get('SESSDATA'));
   check('bili_jct 跟着换（不能留 A 的）', bc.get('bili_jct').value === 'b-csrf', bc.get('bili_jct'));
-  check('sid 跟着换（不能跨账号沿用）', bc.get('sid').value === 'b-sid', bc.get('sid'));
+  check('临时 sid 不写入浏览器（由服务端自动重发）', !bc.has('sid'), [...bc.keys()]);
   check('DedeUserID 跟着换', bc.get('DedeUserID').value === '222');
   check('SESSDATA 保持 HttpOnly', bc.get('SESSDATA').httpOnly === true);
-  check('sid 同样不能标 HttpOnly（站点上本就不是）', bc.get('sid').httpOnly !== true, bc.get('sid'));
   // bili_jct 必须是**可读**的：前端投币/点赞/评论的 csrf 参数从 document.cookie 读，
   // 写成 HttpOnly 会让这些请求带空 csrf，服务端一律 -111。
   check(
@@ -352,8 +351,11 @@ console.log('\n[10] 切换登录态：SESSDATA / bili_jct / sid 一起换');
     'DedeUserID 包含持久有效期(非 Session Cookie)',
     bc.get('DedeUserID').expirationDate > Math.floor(Date.now() / 1000)
   );
-  // B_COOKIE 自带 sid，所以不该进删除名单；下面换到没有 sid 的 C 才验证删除路径
-  check('目标账号有的字段不进删除名单', !r.stale.includes('sid') && !r.stale.includes('bili_jct'), r.stale);
+  check(
+    'bili_jct 不进删除名单且临时 sid 进删除名单',
+    !r.stale.includes('bili_jct') && r.stale.includes('sid'),
+    r.stale
+  );
 
   // 再切到一个**没有 sid** 的号：浏览器里不能残留上一个号的 sid
   ctx.__browserCookies.clear();
@@ -461,7 +463,12 @@ console.log('\n[11] 设备字段不会被切号误删（回归：曾把设备字
   check('账号自带的设备字段也不写进浏览器', !ctx2.__browserCookies.has('buvid3'), [
     ...ctx2.__browserCookies.keys()
   ]);
-  check('身份字段仍全部写入', ctx2.__browserCookies.has('bili_jct') && ctx2.__browserCookies.has('sid'));
+  check(
+    '真实身份字段仍全部写入且不含临时 sid',
+    ctx2.__browserCookies.has('bili_jct') &&
+      ctx2.__browserCookies.has('DedeUserID') &&
+      !ctx2.__browserCookies.has('sid')
+  );
 }
 
 console.log('\n[12] 借用来源切换不会改浏览器登录态');
@@ -1657,8 +1664,10 @@ console.log(
   const storedPool = ctx.__store.get('b.accounts');
   const storedA = storedPool.accounts.find((a) => a.mid === '111');
   check(
-    '池内实际 Cookie 已更新为新鲜 SESSDATA 与 sid',
-    storedA.cookie.includes('a-fresh-sess') && storedA.cookie.includes('a-fresh-sid'),
+    '池内实际 Cookie 已更新为新鲜 SESSDATA 与 bili_jct 且不存入临时 sid',
+    storedA.cookie.includes('a-fresh-sess') &&
+      storedA.cookie.includes('a-fresh-csrf') &&
+      !storedA.cookie.includes('sid='),
     storedA.cookie
   );
 
@@ -1858,6 +1867,191 @@ console.log('\n[40] syncBrowserCredsIntoPool 不因缺 bili_jct 的局部读取�
     '保留原有含 bili_jct 的完整凭据',
     storedA.cookie.includes('bili_jct=a-csrf') && storedA.cookie.includes('SESSDATA=a-sess'),
     storedA.cookie
+  );
+}
+
+console.log('\n[41] 备份自定义 iter、checkedAt 保留、非法枚举拒绝与空 borrowId 解除锁定');
+{
+  const attachCrypto = (c) => {
+    c.crypto = globalThis.crypto;
+    c.btoa = globalThis.btoa;
+    c.atob = globalThis.atob;
+    c.TextEncoder = globalThis.TextEncoder;
+    c.TextDecoder = globalThis.TextDecoder;
+    c.Uint8Array = globalThis.Uint8Array;
+    return c;
+  };
+  const ctx = attachCrypto(
+    makeContext(
+      seedPool([acc('idA', A_COOKIE, { mid: '111', uname: 'A', vipStatus: 0 })], {
+        activeId: 'idA',
+        borrowId: 'idA'
+      })
+    )
+  );
+  const bakApi = await load('src/core/backup.js', ctx);
+  const swApi = await load('src/core/switcher.js', ctx);
+  const accApi = await load('src/core/accounts.js', ctx);
+
+  // 1) 自定义 iter=50000 的加密信封可正常解密
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const baseKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode('0000'),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  const key = await globalThis.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: 50000, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt']
+  );
+  const knownTs = 1700000000000;
+  const plainObj = {
+    exportedAt: knownTs,
+    borrowId: '',
+    borrowMid: '',
+    accounts: [
+      { cookie: 'SESSDATA=s3; DedeUserID=303; bili_jct=j3', mid: '303', uname: 'U3', checkedAt: knownTs }
+    ],
+    settings: { quality: 'bogus', codec: 'invalid', borrowScope: 'hacked', cdnMode: 'nope' }
+  };
+  const cipher = new Uint8Array(
+    await globalThis.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      new TextEncoder().encode(JSON.stringify(plainObj))
+    )
+  );
+  const toB64 = (b) => Buffer.from(b).toString('base64');
+  const customEnv = JSON.stringify({
+    format: 'bili-toolkit-backup',
+    v: 1,
+    kdf: 'PBKDF2-SHA256',
+    iter: 50000,
+    alg: 'AES-GCM',
+    salt: toB64(salt),
+    iv: toB64(iv),
+    data: toB64(cipher)
+  });
+
+  const dec = await bakApi.decryptBackup(customEnv, '0000');
+  check('decryptBackup 尊重信封自定义 iter=50000', dec.accounts.length === 1, dec);
+
+  await swApi.importEncryptedBackup(customEnv, '0000', { applySettings: true });
+  const importedU3 = accApi.list().find((a) => a.mid === '303');
+  check('导入备份保留原始 checkedAt 时间戳', importedU3 && importedU3.checkedAt === knownTs, importedU3);
+  check(
+    'applySettings 且空 borrowId/borrowMid 时解除手动借用锁定',
+    accApi.pool().borrowId === '',
+    accApi.pool()
+  );
+  check('非法 quality 枚举被拒绝写入', ctx.GM_getValue('b.quality', 'max') === 'max');
+  check('非法 codec 枚举被拒绝写入', ctx.GM_getValue('b.codec', 'auto') === 'auto');
+  check('非法 borrowScope 枚举被拒绝写入', ctx.GM_getValue('b.borrowScope', 'all') === 'all');
+  check('非法 cdnMode 枚举被拒绝写入', ctx.GM_getValue('b.cdnMode', 'off') === 'off');
+}
+
+console.log('\n[42] 同号凭据轮换同步、切号/软登出前落盘及不可读 HttpOnly 漂移告警');
+{
+  const A_ROT = 'SESSDATA=a-old-sess; DedeUserID=111; bili_jct=a-old-csrf';
+  const ctx = makeContext(
+    seedPool(
+      [
+        acc('idA', A_ROT, { mid: '111', uname: 'A', vipStatus: 0 }),
+        acc('idB', B_COOKIE, { mid: '222', uname: 'B', vipStatus: 1 })
+      ],
+      { activeId: 'idA' }
+    )
+  );
+  ctx.document.cookie = 'DedeUserID=111; bili_jct=a-old-csrf; sid=temp-sid';
+  ctx.__browserCookies.set('SESSDATA', { value: 'a-old-sess', domain: '.bilibili.com', httpOnly: true });
+  ctx.__browserCookies.set('bili_jct', { value: 'a-old-csrf', domain: '.bilibili.com' });
+  ctx.__browserCookies.set('DedeUserID', { value: '111', domain: '.bilibili.com' });
+  ctx.__browserCookies.set('sid', { value: 'temp-sid', domain: '.bilibili.com' });
+
+  const sw = await load('src/core/switcher.js', ctx);
+  const accApi = await load('src/core/accounts.js', ctx);
+
+  // 1) 无变化时零写入快速返回（即使浏览器 sid 与池内不同也不误写）
+  const rNoop = await sw.syncBrowserSessionToPool();
+  check(
+    '凭据一致时 syncBrowserSessionToPool 零写入',
+    rNoop.synced === false && rNoop.drifted === false,
+    rNoop
+  );
+
+  // 2) 同号轮换（DedeUserID 不变，SESSDATA + bili_jct 更新）→ 身份签名变化并同步回池
+  const sigBefore = sw.readCookieIdentitySig();
+  ctx.document.cookie = 'DedeUserID=111; bili_jct=a-rot1-csrf';
+  ctx.__browserCookies.set('SESSDATA', { value: 'a-rot1-sess', domain: '.bilibili.com', httpOnly: true });
+  ctx.__browserCookies.set('bili_jct', { value: 'a-rot1-csrf', domain: '.bilibili.com' });
+  check('同号 bili_jct 轮换时 readCookieIdentitySig 发生变化', sw.readCookieIdentitySig() !== sigBefore);
+  const rSync = await sw.syncBrowserSessionToPool();
+  const aAfterSync = accApi.list().find((a) => a.mid === '111');
+  check(
+    '轮换凭据已自动同步入池且不含 sid',
+    rSync.synced === true &&
+      aAfterSync.cookie.includes('a-rot1-sess') &&
+      aAfterSync.cookie.includes('a-rot1-csrf') &&
+      !aAfterSync.cookie.includes('sid='),
+    { rSync, cookie: aAfterSync && aAfterSync.cookie }
+  );
+
+  // 3) 切号前落盘：未提前 sync 时直接 switchLoginTo(idB)，先保存 A 的最新轮换凭据再切 B
+  ctx.document.cookie = 'DedeUserID=111; bili_jct=a-rot2-csrf';
+  ctx.__browserCookies.set('SESSDATA', { value: 'a-rot2-sess', domain: '.bilibili.com', httpOnly: true });
+  ctx.__browserCookies.set('bili_jct', { value: 'a-rot2-csrf', domain: '.bilibili.com' });
+  const swToB = await sw.switchLoginTo('idB');
+  const aAfterSwitch = accApi.list().find((a) => a.mid === '111');
+  check(
+    '切号覆盖浏览器前已将 A 的最新轮换凭据保存回池',
+    swToB.ok &&
+      aAfterSwitch.cookie.includes('a-rot2-sess') &&
+      aAfterSwitch.cookie.includes('a-rot2-csrf') &&
+      !ctx.__browserCookies.has('sid'),
+    { swToB, cookie: aAfterSwitch && aAfterSwitch.cookie }
+  );
+
+  // 4) 软登出前落盘：B 在浏览器发生轮换后直接 softLogout()，先保存 B 的最新轮换凭据再清空
+  ctx.document.cookie = 'DedeUserID=222; bili_jct=b-rot1-csrf';
+  ctx.__browserCookies.set('SESSDATA', { value: 'b-rot1-sess', domain: '.bilibili.com', httpOnly: true });
+  ctx.__browserCookies.set('bili_jct', { value: 'b-rot1-csrf', domain: '.bilibili.com' });
+  ctx.__browserCookies.set('DedeUserID', { value: '222', domain: '.bilibili.com' });
+  const outRes = await sw.softLogout();
+  const bAfterLogout = accApi.list().find((a) => a.mid === '222');
+  check(
+    '软登出清空浏览器前已将 B 的最新轮换凭据保存回池',
+    outRes.ok &&
+      !ctx.__browserCookies.has('SESSDATA') &&
+      bAfterLogout.cookie.includes('b-rot1-sess') &&
+      bAfterLogout.cookie.includes('b-rot1-csrf'),
+    { outRes, cookie: bAfterLogout && bAfterLogout.cookie }
+  );
+
+  // 5) 管理器不可读 HttpOnly SESSDATA 且同号 bili_jct 已漂移 → 不混拼、返回 drifted=true
+  const ctxBlind = makeContext(
+    seedPool([acc('idA', A_ROT, { mid: '111', uname: 'A', vipStatus: 0 })], { activeId: 'idA' })
+  );
+  ctxBlind.document.cookie = 'DedeUserID=111; bili_jct=a-drifted-csrf';
+  ctxBlind.GM.cookie.list = (_d, cb) => cb([], null); // 模拟未授 HttpOnly 权限
+  const swBlind = await load('src/core/switcher.js', ctxBlind);
+  const accBlind = await load('src/core/accounts.js', ctxBlind);
+  const rDrift = await swBlind.syncBrowserSessionToPool();
+  const ovDrift = swBlind.overview();
+  const storedBlind = accBlind.list().find((a) => a.mid === '111');
+  check(
+    '不可读 HttpOnly 且 bili_jct 漂移时回报 drifted=true 且不污染池内旧 SESSDATA',
+    rDrift.synced === false &&
+      rDrift.drifted === true &&
+      ovDrift.credDrifted === true &&
+      storedBlind.cookie.includes('a-old-sess') &&
+      storedBlind.cookie.includes('a-old-csrf'),
+    { rDrift, credDrifted: ovDrift.credDrifted, cookie: storedBlind && storedBlind.cookie }
   );
 }
 

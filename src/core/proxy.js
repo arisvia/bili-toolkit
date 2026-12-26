@@ -193,6 +193,13 @@ export function summarize(text) {
         }
         if (liveQuality !== null && primaryUrl) break;
       }
+      if (
+        !liveFormats.length &&
+        Array.isArray(d.playurl_info.playurl.g_qn_desc) &&
+        d.playurl_info.playurl.g_qn_desc.length
+      ) {
+        liveFormats = d.playurl_info.playurl.g_qn_desc.map((x) => x && x.qn).filter(Boolean);
+      }
     }
 
     const cdn = shortCdnHost(primaryUrl);
@@ -330,14 +337,19 @@ async function prepare(ep, method, rawUrl, rawBody, sameAsBrowser = false) {
     url.searchParams.delete('csrf_token');
   }
 
-  // 「原始参数」也必须是清干净 csrf 的版本：重试路径和「拿不到 wbi 密钥」的退回
-  // 都用它，直接用 rawUrl 会把 A 的 csrf 一起发出去。
+  // 「原始参数」必须把画质参数退回页面值，同时维持 csrf 与当前 Cookie 同源：
+  // 退回重试仍使用同源 Cookie，绝不能把 A 的 csrf 发出去。
   let originalUrl = rawUrl;
-  if (ep.csrf && !csrf) {
-    const o = new URL(rawUrl);
-    o.searchParams.delete('csrf');
-    o.searchParams.delete('csrf_token');
-    originalUrl = o.href;
+  if (ep.csrf) {
+    const origU = new URL(rawUrl);
+    if (csrf) {
+      origU.searchParams.set('csrf', csrf);
+      origU.searchParams.delete('csrf_token');
+    } else {
+      origU.searchParams.delete('csrf');
+      origU.searchParams.delete('csrf_token');
+    }
+    originalUrl = origU.href;
   }
 
   let body =
@@ -349,11 +361,15 @@ async function prepare(ep, method, rawUrl, rawBody, sameAsBrowser = false) {
           : rawBody
       : '';
 
-  // 重试要用的「没注入过 B 的 csrf」的 body。
-  // 直接拿 rawBody 是不行的：POST 端点被抬高参数时不改 body，
-  // 于是 rawBody === prep.body，退回它等于没退。必须显式分开记。
-  // 但 rawBody 里可能带着 A 的 csrf，退回时同样要删干净。
-  const originalBody = method === 'POST' && rawBody ? (ep.csrf && !csrf ? stripCsrf(rawBody) : rawBody) : '';
+  // 重试要用的「维持当前 csrf（或已删净 A 的 csrf）」的原始参数 body。
+  const originalBody =
+    method === 'POST' && rawBody
+      ? ep.csrf
+        ? csrf
+          ? injectCsrf(rawBody, csrf)
+          : stripCsrf(rawBody)
+        : rawBody
+      : '';
 
   // wbi 签名：参数动过就必须重签，否则 -403
   const needsSign = ep.wbi === 'required' || (ep.wbi === 'if-present' && hasWbiSignature(url));
@@ -371,7 +387,7 @@ async function prepare(ep, method, rawUrl, rawBody, sameAsBrowser = false) {
       log.warn(ep.id, note);
       return {
         url: originalUrl,
-        body,
+        body: originalBody,
         originalUrl,
         originalBody,
         upgraded: false,

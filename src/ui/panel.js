@@ -16,9 +16,10 @@ import { strategyLabel, invalidateMixinKey, hasCookie, cookieProblem } from '../
 import {
   overview,
   overviewAsync,
-  readCookieMid,
+  readCookieIdentitySig,
   invalidateBrowserWho,
   syncActiveFromCookie,
+  syncBrowserSessionToPool,
   saveAccount,
   testAccount,
   reprobe,
@@ -63,7 +64,7 @@ let activeTab = 'play';
 let needsReload = false;
 /** 全局监听与定时器只装一次：root 被页面摘掉后重新挂载时不能重复叠加 */
 let globalListenersBound = false;
-let lastSeenCookieMid = '';
+let lastSeenCookieSig = '';
 
 /** 账号池重绘与头部同步回调 */
 let rerenderPool = null;
@@ -71,6 +72,7 @@ let syncHeaderPower = null;
 let syncReloadBanner = null;
 let syncControls = null;
 let switchTabFn = null;
+let stopQrGlobal = null;
 
 function state() {
   if (!store.isEnabled()) return { ok: false, dot: '#9aa0a6', note: TEXT.badge.off };
@@ -340,12 +342,14 @@ function buildPanel(panel) {
   poolSec.appendChild(poolHead);
 
   /* ---- 折叠式添加账号区（空池自动展开，有号默认隐藏） ---- */
+  let stopQr = null;
   const addBox = el('div', 'add-box');
   addBox.style.display = addOpen ? '' : 'none';
   const setAddOpen = (v) => {
     addOpen = !!v;
     addBox.style.display = addOpen ? '' : 'none';
     addToggleBtn.textContent = addOpen ? TEXT.pool.addClose : TEXT.pool.addToggle;
+    if (!addOpen && typeof stopQr === 'function') stopQr();
   };
   addToggleBtn.addEventListener('click', () => setAddOpen(!addOpen));
 
@@ -774,6 +778,13 @@ function buildPanel(panel) {
       return;
     }
 
+    if (full.credDrifted) {
+      const driftWarn = el('div', 'hint', TEXT.pool.states.credDrifted);
+      driftWarn.style.color = '#e6a23c';
+      poolList.appendChild(driftWarn);
+      poolMismatchNodes.push(driftWarn);
+    }
+
     if (full.browserMismatch) {
       const warn = el('div', 'hint', TEXT.pool.states.browserMismatch);
       warn.style.color = '#e6a23c';
@@ -989,13 +1000,19 @@ function buildPanel(panel) {
     }
     renderPool();
     dock.renderDot();
+    renderLive();
     say(r.ok ? TEXT.pool.states.removed : r.reason, r.ok ? '#00a396' : '#f56c6c');
   };
 
   const doSwitch = async (id) => {
-    const isLogin = !overview().browserMid;
-    const confirmMsg = isLogin ? TEXT.pool.confirms.loginToBrowser : TEXT.pool.confirms.switch;
-    if (!store.isQuickSwitch() && !confirm(confirmMsg)) return;
+    const curO = overview();
+    const isLogin = !curO.browserMid;
+    if (curO.credDrifted && curO.browserMid) {
+      if (!confirm(TEXT.pool.confirms.switchDrifted)) return;
+    } else if (!store.isQuickSwitch()) {
+      const confirmMsg = isLogin ? TEXT.pool.confirms.loginToBrowser : TEXT.pool.confirms.switch;
+      if (!confirm(confirmMsg)) return;
+    }
     say(TEXT.pool.states.switching, 'var(--fg)');
     const r = await switchLoginTo(id);
     if (!r.ok) {
@@ -1196,6 +1213,10 @@ function buildPanel(panel) {
         highlightNew(r.id);
       }
     } else {
+      if (save && r.saved) {
+        renderPool();
+        dock.renderDot();
+      }
       msg('❌ ' + r.reason, '#f56c6c');
     }
   };
@@ -1219,7 +1240,7 @@ function buildPanel(panel) {
   let currentQrKey = '';
   let qrPolling = false;
 
-  function stopQr() {
+  stopQr = function () {
     if (qrPollTimer) {
       clearInterval(qrPollTimer);
       qrPollTimer = null;
@@ -1227,6 +1248,30 @@ function buildPanel(panel) {
     currentQrKey = '';
     qrPolling = false;
     qrBox.style.display = 'none';
+  };
+
+  function renderQrSvg(svgMarkup) {
+    qrImgWrap.textContent = '';
+    if (!svgMarkup) return;
+    try {
+      if (typeof DOMParser !== 'undefined') {
+        const doc = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
+        const svgNode = doc && doc.documentElement;
+        if (svgNode && String(svgNode.tagName || '').toLowerCase() === 'svg') {
+          const imported = document.importNode ? document.importNode(svgNode, true) : svgNode;
+          imported.style.width = '100%';
+          imported.style.height = '100%';
+          qrImgWrap.appendChild(imported);
+          return;
+        }
+      }
+    } catch {}
+    qrImgWrap.innerHTML = svgMarkup;
+    const svgEl = qrImgWrap.querySelector('svg');
+    if (svgEl) {
+      svgEl.style.width = '100%';
+      svgEl.style.height = '100%';
+    }
   }
 
   async function startQr() {
@@ -1250,12 +1295,7 @@ function buildPanel(panel) {
 
     const myKey = res.qrcodeKey;
     currentQrKey = myKey;
-    qrImgWrap.innerHTML = res.svg || '';
-    const svgEl = qrImgWrap.querySelector('svg');
-    if (svgEl) {
-      svgEl.style.width = '100%';
-      svgEl.style.height = '100%';
-    }
+    renderQrSvg(res.svg || '');
 
     qrPollTimer = setInterval(async () => {
       if (!currentQrKey || currentQrKey !== myKey || qrPolling) return;
@@ -1320,6 +1360,7 @@ function buildPanel(panel) {
     if (!qrPollTimer) startQr();
   });
   qrCloseBtn.addEventListener('click', stopQr);
+  stopQrGlobal = stopQr;
 
   // 初始化 Tab 与各区内容（空池首次打开直达账号页）
   switchTab(overview().rows.length ? 'play' : 'pool');
@@ -1462,9 +1503,12 @@ function toggle(force) {
         if (activeTab === 'settings') renderDiag();
       }, 1000);
     }
-  } else if (tickTimer) {
-    clearInterval(tickTimer);
-    tickTimer = null;
+  } else {
+    if (stopQrGlobal) stopQrGlobal();
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
   }
   dock.renderDot();
 }
@@ -1490,18 +1534,21 @@ export function mountPanel() {
   ensureStyle(ID);
   root = document.createElement('div');
   root.id = ID;
-  root.innerHTML = `
-    <div class="panel glass"></div>
-    <div class="dock-wrap">
-      <div class="dock-tray glass"></div>
-      <div class="dot glass" role="button" tabindex="0"><div class="face"></div></div>
-    </div>`;
+  const panelEl = el('div', 'panel glass');
+  const dockWrapEl = el('div', 'dock-wrap');
+  const dockTrayEl = el('div', 'dock-tray glass');
+  const dotEl = el('div', 'dot glass');
+  dotEl.setAttribute('role', 'button');
+  dotEl.tabIndex = 0;
+  dotEl.appendChild(el('div', 'face'));
+  dockWrapEl.append(dockTrayEl, dotEl);
+  root.append(panelEl, dockWrapEl);
   host.appendChild(root);
 
-  const panel = root.querySelector('.panel');
+  const panel = panelEl;
   buildPanel(panel);
 
-  const dot = root.querySelector('.dot');
+  const dot = dotEl;
   dot.addEventListener('click', () => toggle());
   dot.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -1516,21 +1563,29 @@ export function mountPanel() {
 
   if (!globalListenersBound) {
     globalListenersBound = true;
-    lastSeenCookieMid = readCookieMid();
+    lastSeenCookieSig = readCookieIdentitySig();
     const syncIfCookieChanged = () => {
-      const curMid = readCookieMid();
-      if (curMid === lastSeenCookieMid) return;
-      lastSeenCookieMid = curMid;
-      invalidateBrowserWho();
-      resetCache();
-      syncActiveFromCookie();
-      dock.renderDot();
-      overviewAsync()
-        .then(() => {
-          dock.renderDot();
-          if (open && rerenderPool) rerenderPool();
-        })
-        .catch(() => {});
+      const curSig = readCookieIdentitySig();
+      if (curSig === lastSeenCookieSig) return;
+      const prevMid = lastSeenCookieSig.split('|')[0];
+      const curMid = curSig.split('|')[0];
+      lastSeenCookieSig = curSig;
+      if (curMid !== prevMid) {
+        invalidateBrowserWho();
+        resetCache();
+        syncActiveFromCookie();
+        dock.renderDot();
+      }
+      syncBrowserSessionToPool()
+        .catch(() => {})
+        .finally(() => {
+          overviewAsync()
+            .then(() => {
+              dock.renderDot();
+              if (open && rerenderPool) rerenderPool();
+            })
+            .catch(() => {});
+        });
     };
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && open) {

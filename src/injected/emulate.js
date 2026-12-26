@@ -13,7 +13,7 @@ export function parseHeaders(raw) {
   return out;
 }
 
-export function makeResponse(res, url) {
+export function makeResponse(res, url, targetWin) {
   const body = res.body || '';
   const headers = parseHeaders(res.headersRaw);
   // GM_xmlhttpRequest 已解压响应体且补丁可能改变字节长度，必须剔除过期头避免 fetch/调用方误判
@@ -21,7 +21,8 @@ export function makeResponse(res, url) {
   delete headers['content-length'];
   delete headers['transfer-encoding'];
   if (!headers['content-type']) headers['content-type'] = 'application/json; charset=utf-8';
-  const r = new Response(body, {
+  const RespCtor = (targetWin && targetWin.Response) || Response;
+  const r = new RespCtor(body, {
     status: res.status || 200,
     statusText: res.statusText || 'OK',
     headers
@@ -36,7 +37,7 @@ export function makeResponse(res, url) {
  * 用实例自有属性遮蔽原型访问器，模拟一次完成的 XHR。
  * 按真实 XHR 的顺序依次抛出 readystatechange(2/3/4) + load + loadend。
  */
-export function emulateXhr(xhr, res, url) {
+export function emulateXhr(xhr, res, url, targetWin) {
   const body = res.body || '';
   const status = res.status || 200;
   const headers = parseHeaders(res.headersRaw);
@@ -65,7 +66,8 @@ export function emulateXhr(xhr, res, url) {
     }
   } else if (xhr.responseType === 'blob') {
     try {
-      decoded = new Blob([body], { type: headers['content-type'] });
+      const BlobCtor = (targetWin && targetWin.Blob) || Blob;
+      decoded = new BlobCtor([body], { type: headers['content-type'] });
     } catch (e) {
       decoded = body;
     }
@@ -104,7 +106,8 @@ export function emulateXhr(xhr, res, url) {
 
   function fire(type, extra) {
     try {
-      const ev = new Event(type);
+      const EventCtor = (targetWin && targetWin.Event) || Event;
+      const ev = new EventCtor(type);
       if (extra) {
         for (const k in extra) ev[k] = extra[k];
       }
@@ -133,7 +136,10 @@ export function emulateXhr(xhr, res, url) {
 export function serializeHeaders(h) {
   if (!h) return {};
   try {
-    if (typeof Headers !== 'undefined' && h instanceof Headers) {
+    if (
+      (typeof Headers !== 'undefined' && h instanceof Headers) ||
+      (typeof h.forEach === 'function' && typeof h.get === 'function')
+    ) {
       const o = {};
       h.forEach((v, k) => {
         o[k] = v;
@@ -154,8 +160,16 @@ export function serializeBody(init, input) {
   if (!b) return '';
   if (typeof b === 'string') return b;
   try {
-    if (typeof URLSearchParams !== 'undefined' && b instanceof URLSearchParams) return b.toString();
-    if (typeof FormData !== 'undefined' && b instanceof FormData) return new URLSearchParams(b).toString();
+    const tag = Object.prototype.toString.call(b);
+    if (
+      (typeof URLSearchParams !== 'undefined' && b instanceof URLSearchParams) ||
+      tag === '[object URLSearchParams]'
+    ) {
+      return b.toString();
+    }
+    if ((typeof FormData !== 'undefined' && b instanceof FormData) || tag === '[object FormData]') {
+      return new URLSearchParams(b).toString();
+    }
   } catch (e) {}
   try {
     return JSON.stringify(b);

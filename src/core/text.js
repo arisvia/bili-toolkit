@@ -153,6 +153,8 @@ export const TEXT = {
     },
     confirms: {
       switch: '把浏览器登录态切成这个号？弹幕、评论、投币之后都记在这个号名下。',
+      switchDrifted:
+        '当前登录账号的浏览器凭据已由 B 站自动轮换，但脚本管理器未授予 HttpOnly 读权限，账号池里仍是旧凭据。直接切走可能导致当前会话丢失，建议先重新扫码或粘贴更新后再切换。仍要继续切换吗？',
       loginToBrowser: '将此账号的 Cookie 写入浏览器并登录？弹幕、评论、投币之后都记在这个号名下。',
       remove: '把这个账号从池中移除？浏览器当前登录不会被改变。'
     },
@@ -191,6 +193,8 @@ export const TEXT = {
        * 所以除了提示，还要把那个标记降级（见 panel.js 的 poolRow）。
        */
       browserMismatch: '池内记录与浏览器实际登录不一致，切号或加入池子后自动对齐。',
+      credDrifted:
+        '检测到当前登录账号凭据已由 B 站自动轮换，但管理器无法读取 HttpOnly SESSDATA；切号前建议重新扫码或粘贴更新，以免旧凭据失效。',
       rechecking: '重新探测中…',
       recheckingAll: '正在批量重探…',
       recheckAllDone: '全部重探完成：',
@@ -202,7 +206,7 @@ export const TEXT = {
   account: {
     title: '添加账号',
     placeholder: '粘贴 DevTools Cookie / JSON，或直接扫码',
-    hint: '只存 5 个身份字段，不外发、不改设备指纹。',
+    hint: '只存 4 个身份字段，不外发、不改设备指纹。',
     empty: '未设置',
     actions: {
       qr: '扫码添加',
@@ -316,7 +320,8 @@ export const TEXT = {
     autoProbeDone: '后台核验完成：恢复 {n} 个，失败 {m} 个',
     autoProbeError: '后台核验异常：',
     activeSynced: '已按浏览器实际登录同步当前身份：',
-    activeSyncedInPool: '（在池中）'
+    activeSyncedInPool: '（在池中）',
+    credsSynced: '已自动同步浏览器刷新后的登录凭据至账号池：'
   },
 
   /* --- 菜单命令与通知 --- */

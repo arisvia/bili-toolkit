@@ -527,7 +527,11 @@ console.log('\n[12] 扫码登录凭据提取与矢量二维码');
   check('从 crossDomain URL 中提取 SESSDATA', extracted.includes('SESSDATA=sess-qr'), extracted);
   check('从 URL 提取 bili_jct', extracted.includes('bili_jct=jct-qr'), extracted);
   check('从 URL 提取 DedeUserID', extracted.includes('DedeUserID=123456'), extracted);
-  check('从响应头提取 sid', extracted.includes('sid=sid-qr'), extracted);
+  check(
+    '不从响应头存入临时 sid 或设备字段',
+    !extracted.includes('sid=') && !extracted.includes('buvid3='),
+    extracted
+  );
 
   const { renderSVG } = await import('uqr');
   const svg = renderSVG('https://passport.bilibili.com/test');

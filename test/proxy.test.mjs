@@ -366,12 +366,10 @@ console.log('\n[6] -403 签名被拒 → 退回原始参数再试一次');
   check('第二次成功返回', r.passthrough === false && JSON.parse(r.body).data.quality === 64);
 }
 
-console.log('\n[6b] POST 端点的参数重试也必须退回未注入 csrf 的 body');
+console.log('\n[6b] POST 端点的参数重试必须维持 B 的 csrf（避免 A 的 csrf 配 B 的 SESSDATA）');
 {
-  // 曾经的 bug：重试时把 msg.body 原样再发一次。对 csrf:true 的 POST 端点
-  // （/ogv/player/playview、/ogv/player/playurl）来说，prepare() 已把 B 的 bili_jct
-  // 写进 prep.body，于是「退回原始参数」其实发的是 A 的 csrf + B 的 SESSDATA，
-  // 服务端必然再拒一次 —— 重试对最需要它的番剧端点反而永远失败。
+  // 重试仍携带 B 的 Cookie，必须退回原始画质参数的同时保留 B 的 csrf，
+  // 不能退回页面里 A 的 csrf —— 否则会变成 A 的 csrf + B 的 SESSDATA，服务端必然再拒一次。
   calls.length = 0;
   replies.clear();
   const ctx = makeContext();
@@ -389,7 +387,7 @@ console.log('\n[6b] POST 端点的参数重试也必须退回未注入 csrf 的 
     body: JSON.stringify({ ep_id: 7, cid: 9, csrf: 'a-csrf', business: 'play' })
   });
   check('第一次用 B 的 csrf', seen[0] === 'b-csrf', seen[0]);
-  check('重试退回页面原始的 csrf（不是 A 配 B 的混合）', seen[1] === 'a-csrf', seen[1]);
+  check('重试仍维持 B 的 csrf（不发 A 配 B 的混合）', seen[1] === 'b-csrf', seen[1]);
   check('最终成功', r.passthrough === false && JSON.parse(r.body).data.video_info.quality === 120);
 }
 
@@ -2504,6 +2502,106 @@ console.log('\n[35] 4.10.x 真实 getMediaInfo().playUrl 解析（AVC 清单默�
     '带单位字符串 videoDataRate 解析出 1414 与 AV1',
     snapStr.kbps === 1414 && snapStr.codec === 13,
     snapStr
+  );
+}
+
+console.log('\n[36] POST -403 退回保留同源 CSRF、estg*/.cn CDN 评分、live 覆盖 video 状态与 g_qn_desc 兜底');
+{
+  // (a) POST -403 退回原始参数时仍维持 B 的 csrf，不把 A 的 csrf 发给 B 的 Cookie
+  calls.length = 0;
+  replies.clear();
+  const ctx = makeContext();
+  ctx.GM_setValue('b.cookie', B_COOKIE);
+  const playviewCalls = [];
+  replies.set('https://api.bilibili.com/ogv/player/playview', (rec) => {
+    playviewCalls.push(rec);
+    if (playviewCalls.length === 1) return { text: JSON.stringify({ code: -403, message: 'reject' }) };
+    return { text: JSON.stringify({ code: 0, data: { video_info: { quality: 80 } } }) };
+  });
+  const api = await loadProxyModule(ctx);
+  const r = await api.handleRequest({
+    url: 'https://api.bilibili.com/ogv/player/playview?ep_id=101&cid=202&qn=32&csrf=a-csrf',
+    method: 'POST',
+    body: JSON.stringify({ ep_id: 101, cid: 202, csrf: 'a-csrf' })
+  });
+  check('POST -403 退回重试成功', r.passthrough === false && playviewCalls.length === 2, {
+    passthrough: r.passthrough,
+    count: playviewCalls.length
+  });
+  const retryUrl = new URL(playviewCalls[1].url);
+  const retryBody = JSON.parse(playviewCalls[1].data || '{}');
+  check(
+    '重试 URL 与 body 均保留 B 的 csrf 而非 A 的 csrf',
+    retryUrl.searchParams.get('csrf') === 'b-csrf' && retryBody.csrf === 'b-csrf',
+    { urlCsrf: retryUrl.searchParams.get('csrf'), bodyCsrf: retryBody.csrf }
+  );
+
+  // (b) estgoss / estgcos / estghw 与 .bilivideo.cn 官方 UPOS 域名评分
+  const patchMod = await loadPlainModule(makeContext(), 'src/core/patch.js');
+  check(
+    'upos-sz-estgoss.bilivideo.com 命中 ali (-1)',
+    patchMod.scoreCdnUrl('https://upos-sz-estgoss.bilivideo.com/v.m4s', 'ali') === -1
+  );
+  check(
+    'upos-sz-estgcos.bilivideo.com 命中 cos (-1)',
+    patchMod.scoreCdnUrl('https://upos-sz-estgcos.bilivideo.com/v.m4s', 'cos') === -1
+  );
+  check(
+    'upos-sz-estghw.bilivideo.com 命中 hw (-1)',
+    patchMod.scoreCdnUrl('https://upos-sz-estghw.bilivideo.com/v.m4s', 'hw') === -1
+  );
+  check(
+    'cn-*.bilivideo.cn 识别为官方 UPOS (0)',
+    patchMod.scoreCdnUrl('https://cn-hnld-ct-01-17.bilivideo.cn/live.flv', 'auto') === 0
+  );
+
+  // (c) g_qn_desc 兜底 liveFormats 与 live 覆盖旧 video 状态
+  const liveSum = api.summarize(
+    JSON.stringify({
+      code: 0,
+      data: {
+        playurl_info: {
+          playurl: {
+            g_qn_desc: [{ qn: 10000 }, { qn: 400 }, { qn: 150 }],
+            stream: [
+              {
+                format: [
+                  {
+                    codec: [
+                      {
+                        codec_name: 'avc',
+                        current_qn: 10000,
+                        accept_qn: [],
+                        url_info: [{ host: 'https://cn-hnld-ct-01-17.bilivideo.cn' }],
+                        base_url: '/live-bvc/test.flv'
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    })
+  );
+  check(
+    'accept_qn 为空时回落至 g_qn_desc',
+    JSON.stringify(liveSum.formats) === JSON.stringify([10000, 400, 150]),
+    liveSum
+  );
+
+  const logMod = await loadPlainModule(makeContext(), 'src/core/log.js');
+  logMod.setCurrentMedia(
+    'video-playurl',
+    { quality: 120, videoStreams: [{ id: 120, width: 3840, height: 2160 }], formats: [120] },
+    false
+  );
+  logMod.setCurrentMedia('live-playinfo', liveSum, false);
+  check(
+    'live-playinfo 允许覆盖此前存在的 video 流记录',
+    logMod.stats.current.endpoint === 'live-playinfo' && logMod.stats.current.quality === 10000,
+    logMod.stats.current
   );
 }
 

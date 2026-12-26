@@ -141,8 +141,8 @@ console.log('\n[1] 修复3：预热端点与播放器端点共享缓存（真实
   const api = await load('src/core/proxy.js', ctx);
 
   const cid = EP_CID || '31681349833';
-  // 预热：新实现打的是 pgc/player/web/v2/playurl
-  const prefetchUrl = `https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=${EP}&cid=${cid}&qn=0&fnver=0&fnval=4048&fourk=1`;
+  // 预热：与 injected/prefetch.js 一致，必须带 drm_tech_type=2
+  const prefetchUrl = `https://api.bilibili.com/pgc/player/web/v2/playurl?ep_id=${EP}&cid=${cid}&qn=0&fnver=0&fnval=4048&fourk=1&drm_tech_type=2`;
   // 播放器真实请求（实测抓到的形状，带 drm / session / season_id 等动态参数）
   const playerUrl =
     `https://api.bilibili.com/pgc/player/web/v2/playurl?qn=0&fnver=0&fnval=4048&fourk=1` +
@@ -181,20 +181,23 @@ console.log('\n[1] 修复3：预热端点与播放器端点共享缓存（真实
 }
 
 /* ================================================================== *
- * 修复 3b：缺 cid 绝不缓存（防跨集串流）
+ * 修复 3b：UGC 缺 cid 绝不缓存（防多分P串流），番剧按 ep_id 成键
  * ================================================================== */
-console.log('\n[2] 修复3b：缺 cid 时拒绝缓存（防跨集串流）');
+console.log('\n[2] 修复3b：UGC 缺 cid 时拒绝缓存（防多分P串流）');
 {
   const ctx = makeContext(cookieB);
   ctx.GM_setValue('b.cookie', cookieB);
   const api = await load('src/core/proxy.js', ctx);
-  const ep = { id: 'pgc-playurl-v2', kind: 'video' };
-  const k = api.cacheKey(
-    ep,
+  const epUgc = { id: 'video-playurl', kind: 'video' };
+  const k = api.cacheKey(epUgc, 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1xxx&qn=32', '');
+  check('UGC 缺 cid 的请求不生成缓存键', k === null, k);
+  const epPgc = { id: 'pgc-playurl-v2', kind: 'video' };
+  const kPgc = api.cacheKey(
+    epPgc,
     `https://api.bilibili.com/pgc/player/web/v2/playurl?qn=0&ep_id=${EP}&drm_tech_type=2`,
     ''
   );
-  check('缺 cid 的请求不生成缓存键', k === null, k);
+  check('番剧有 ep_id 时即使缺 cid 也能成键', !!kPgc && kPgc.includes(`ep=${EP}`), kPgc);
 }
 
 /* ================================================================== *

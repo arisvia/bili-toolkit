@@ -279,6 +279,11 @@ csrf 取自页面 `document.cookie`（读不到）时全部 **-111 CSRF 校验�
 **删掉页面自带的 csrf**（query 与 body 都删），而不是把 A 的发给服务端：
 `-111` 比「没带 csrf」更难查。
 
+**2026-12-26 实测补充（`sid` 去留确认）**：
+- 对 `api.bilibili.com/x/player/wbi/v2` 的**匿名**与**无 `sid` 大会员**请求均返回 `Set-Cookie: sid=<8字符>; Path=/; Domain=bilibili.com`（无 `Expires`/`Max-Age` 的非 HttpOnly 会话 Cookie）。
+- 去掉 `sid` 后，`nav`、`nav/stat`、`player/wbi/v2`、`playurl`、`pgc/player/web/v2/playurl`（`quality=125` HDR）全部正常；扫码登录也不下发 `sid`。
+- 因此账号池不再存储或写入 `sid`（仅保留 4 个真实身份字段：`SESSDATA` / `bili_jct` / `DedeUserID` / `DedeUserID__ckMd5`），将 `sid` 移至 `SESSION_CLEAR_COOKIE_KEYS` 仅在切号与软登出时顺带删除，由站点自动重发新会话值。
+
 下划线别名 `bili-jct` 在 `sanitizeCookie()` 里归一成 `bili_jct` ——
 否则它能骗过上面的守卫，却因为不在写回白名单里而根本写不进浏览器。
 

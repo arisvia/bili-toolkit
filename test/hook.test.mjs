@@ -926,6 +926,259 @@ console.log('\n[19] SPA pushState 切换路径时主动发送 routeChange 清理
   env.win.__teardown();
 }
 
+console.log('\n[20] 直播 /blanc/ iframe 接管、ssr-hydrate 被动上报与 ssStopTimer 防早停');
+{
+  // (a) live.bilibili.com 宿主自动接管同源 /blanc/<id> iframe，忽略非 /blanc/ 与跨域 iframe
+  const sent = [];
+  const timeouts = new Set();
+  const intervals = new Set();
+  const frames = [];
+  class FrameXHR {
+    constructor() {
+      this.readyState = 0;
+      this.status = 0;
+      this.responseType = '';
+      this._headers = {};
+      this._listeners = Object.create(null);
+      this.events = [];
+    }
+    open(method, url) {
+      this._method = method;
+      this._url = url;
+    }
+    setRequestHeader(k, v) {
+      this._headers[k] = v;
+    }
+    send() {
+      this._nativeSent = true;
+    }
+    addEventListener(type, fn) {
+      (this._listeners[type] || (this._listeners[type] = [])).push(fn);
+    }
+    dispatchEvent(ev) {
+      this.events.push(ev.type);
+      if (typeof this['on' + ev.type] === 'function') this['on' + ev.type](ev);
+      for (const fn of this._listeners[ev.type] || []) fn(ev);
+      return true;
+    }
+  }
+  const makeFrameWin = (hostname, pathname) => {
+    const fw = {
+      location: { hostname, pathname, href: `https://${hostname}${pathname}`, origin: `https://${hostname}` },
+      XMLHttpRequest: class extends FrameXHR {},
+      Response: class MockResp {
+        constructor(body, init) {
+          this.body = body;
+          this.status = (init && init.status) || 200;
+          this.ok = this.status >= 200 && this.status < 300;
+          this._fromIframeRealm = true;
+        }
+        text() {
+          return Promise.resolve(this.body);
+        }
+        json() {
+          return Promise.resolve(JSON.parse(this.body));
+        }
+      },
+      Blob,
+      Event: class MockEvent {
+        constructor(type) {
+          this.type = type;
+          this._fromIframeRealm = true;
+        }
+      },
+      fetch: () => Promise.resolve(new Response(JSON.stringify({ code: 0, from: 'native' })))
+    };
+    return fw;
+  };
+  const blancWin = makeFrameWin('live.bilibili.com', '/blanc/24158116');
+  const otherPathWin = makeFrameWin('live.bilibili.com', '/widget/123');
+  const crossOriginFrame = {
+    addEventListener() {},
+    get contentWindow() {
+      return {
+        get location() {
+          throw new Error('SecurityError');
+        }
+      };
+    }
+  };
+  frames.push(
+    { addEventListener() {}, contentWindow: blancWin },
+    { addEventListener() {}, contentWindow: otherPathWin },
+    crossOriginFrame
+  );
+
+  const listeners = {};
+  const liveWin = {
+    location: {
+      hostname: 'live.bilibili.com',
+      pathname: '/24158116',
+      href: 'https://live.bilibili.com/24158116',
+      origin: 'https://live.bilibili.com'
+    },
+    document: {
+      documentElement: null,
+      getElementsByTagName: (tag) => (tag === 'iframe' ? frames : []),
+      addEventListener() {},
+      getElementById: () => null
+    },
+    history: { pushState() {} },
+    console: { log() {}, warn() {}, error() {} },
+    URL,
+    URLSearchParams,
+    Headers,
+    FormData,
+    Blob,
+    ArrayBuffer,
+    Uint8Array,
+    Promise,
+    JSON,
+    Math,
+    Date,
+    Error,
+    Event,
+    Response,
+    XMLHttpRequest: class extends FrameXHR {},
+    fetch: () => Promise.resolve(new Response('{}')),
+    setTimeout: (fn, ms) => {
+      const h = setTimeout(fn, ms);
+      timeouts.add(h);
+      return h;
+    },
+    clearTimeout: (h) => {
+      timeouts.delete(h);
+      clearTimeout(h);
+    },
+    setInterval: (fn, ms) => {
+      const h = setInterval(fn, ms);
+      intervals.add(h);
+      return h;
+    },
+    clearInterval: (h) => {
+      intervals.delete(h);
+      clearInterval(h);
+    },
+    addEventListener: (t, fn) => (listeners[t] || (listeners[t] = [])).push(fn),
+    postMessage: (msg) => {
+      if (!msg || msg.__ns !== '__BILI_VIP__') return;
+      if (msg.type === 'req') {
+        sent.push(msg);
+        setTimeout(() => {
+          for (const fn of listeners.message || []) {
+            fn({
+              data: {
+                __ns: '__BILI_VIP__',
+                type: 'resp',
+                id: msg.id,
+                token: TOKEN,
+                passthrough: false,
+                status: 200,
+                statusText: 'OK',
+                body: JSON.stringify({ code: 0, from: 'sandbox-live' }),
+                headersRaw: 'content-type: application/json'
+              },
+              source: liveGlobal
+            });
+          }
+        }, 0);
+      }
+    }
+  };
+  liveWin.window = liveWin;
+  liveWin.self = liveWin;
+  liveWin.globalThis = liveWin;
+  const liveCfg = {
+    ns: '__BILI_VIP__',
+    token: TOKEN,
+    hosts: ['api.bilibili.com', 'api.live.bilibili.com'],
+    sandboxEntries: [
+      {
+        host: 'api.live.bilibili.com',
+        path: '/xlive/web-room/v2/index/getRoomPlayInfo',
+        method: 'GET'
+      }
+    ],
+    localEntries: [],
+    timeoutMs: 2000,
+    hidePlayinfo: true,
+    canBorrow: true,
+    patchVip: true,
+    patchUi: true,
+    borrowScope: 'all',
+    prefetch: false
+  };
+  vm.createContext(liveWin);
+  vm.runInContext(HOOK.replace('__BILI_VIP_CFG__', JSON.stringify(liveCfg)), liveWin, {
+    filename: 'hook-live.js'
+  });
+  const liveGlobal = vm.runInContext('globalThis', liveWin);
+
+  check('同源 /blanc/ iframe 已打标接管', blancWin.__biliVipLiveHooked === true);
+  check('非 /blanc/ 同源 iframe 不接管', !otherPathWin.__biliVipLiveHooked);
+
+  const fResp = await blancWin.fetch(
+    'https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id=24158116&qn=10000'
+  );
+  const fJson = await fResp.json();
+  check(
+    '/blanc/ iframe fetch 转发至沙箱并返回 iframe realm Response',
+    fJson.from === 'sandbox-live' && fResp._fromIframeRealm === true,
+    fJson
+  );
+
+  const fXhr = new blancWin.XMLHttpRequest();
+  fXhr.open('GET', '//api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id=24158116');
+  fXhr.send();
+  await sleep(30);
+  check(
+    '/blanc/ iframe XHR 转发至沙箱并模拟响应',
+    sent.length === 2 && fXhr.status === 200 && fXhr.responseText.includes('sandbox-live'),
+    { sent: sent.length, status: fXhr.status }
+  );
+  timeouts.forEach(clearTimeout);
+  intervals.forEach(clearInterval);
+
+  // (b) 直通态下 __PLAYURL_HYDRATE_DATA__ 赋值触发 ssr-hydrate 被动上报
+  let hydrateMsg = null;
+  const hyEnv = makeEnv({ hidePlayinfo: false, canBorrow: false, patchVip: false });
+  const origPostHy = hyEnv.win.postMessage;
+  hyEnv.win.postMessage = (msg, target) => {
+    if (msg && msg.type === 'passiveMedia' && msg.epId === 'ssr-hydrate') hydrateMsg = msg;
+    return origPostHy(msg, target);
+  };
+  hyEnv.vmGlobal.__PLAYURL_HYDRATE_DATA__ = { result: { video_info: { quality: 80 } } };
+  check(
+    '直通态 __PLAYURL_HYDRATE_DATA__ 赋值上报 ssr-hydrate',
+    !!hydrateMsg && hydrateMsg.body.result.video_info.quality === 80,
+    hydrateMsg
+  );
+  hyEnv.win.__teardown();
+
+  // (c) updateSsHooks 停用后再启用会清理旧 ssStopTimer（不抛错且定时器正常重置）
+  const scheduled = [];
+  const cleared = [];
+  const ssEnv = makeEnv({ hidePlayinfo: true, canBorrow: true, patchVip: true });
+  ssEnv.vmGlobal.setTimeout = (fn, ms) => {
+    const id = setTimeout(fn, ms);
+    if (ms === 30000) scheduled.push(id);
+    return id;
+  };
+  ssEnv.vmGlobal.clearTimeout = (id) => {
+    if (scheduled.includes(id)) cleared.push(id);
+    clearTimeout(id);
+  };
+  ssEnv.win.__dispatch({ type: 'cfg', token: TOKEN, cfg: { patchVip: false, region: 'off' } });
+  ssEnv.win.__dispatch({ type: 'cfg', token: TOKEN, cfg: { patchVip: true, region: 'off' } });
+  ssEnv.win.__dispatch({ type: 'cfg', token: TOKEN, cfg: { patchVip: true, region: 'hkmo' } });
+  check('updateSsHooks 重启会清理上一轮 30s 停表定时器', cleared.length >= 1, {
+    scheduled: scheduled.length,
+    cleared: cleared.length
+  });
+  scheduled.forEach(clearTimeout);
+  ssEnv.win.__teardown();
+}
+
 allTeardowns.forEach((fn) => fn());
 
 console.log('');

@@ -7,7 +7,16 @@
  *   · 探测身份 → 结果写回池子，同时镜像回旧版键
  * 这层就是把这些不漏。
  */
-import { IDENTITY_COOKIE_KEYS } from '../config.js';
+import {
+  IDENTITY_COOKIE_KEYS,
+  BORROW_SCOPES,
+  QUALITY_PRESETS,
+  LIVE_QN_PRESETS,
+  CODEC_PRESETS,
+  AUDIO_PREFS,
+  CDN_MODES
+} from '../config.js';
+import { REGION_MODES } from './region.js';
 import { sanitizeCookie, validateCookie, parseCookie } from './cookie.js';
 import { parseCookieText, joinCookie } from './cookie-parse.js';
 import { TEXT } from './text.js';
@@ -121,6 +130,97 @@ export function readCookieMid() {
   } catch {
     return '';
   }
+}
+
+/** 读取浏览器 document.cookie 中当前的 bili_jct */
+function readCookieCsrf() {
+  if (typeof document === 'undefined') return '';
+  try {
+    const p = parseCookie(document.cookie || '');
+    return p.bili_jct || p['bili-jct'] || '';
+  } catch {
+    return '';
+  }
+}
+
+/** 浏览器可见身份签名（DedeUserID 与 bili_jct 任一变化即表明切号或同号凭据轮换） */
+export function readCookieIdentitySig() {
+  return `${readCookieMid()}|${readCookieCsrf()}`;
+}
+
+/** 检测浏览器同号 bili_jct 是否已相对池内记录发生轮换漂移 */
+function detectCsrfDrift(acc, docMid, docCsrf) {
+  if (!acc || !docMid || !docCsrf || String(acc.mid || '') !== String(docMid)) return false;
+  const storedCsrf = parseCookie(acc.cookie).bili_jct || '';
+  return !!storedCsrf && storedCsrf !== docCsrf;
+}
+
+/**
+ * 零网络开销的浏览器 → 账号池凭据回刷（用于捕获 B 站 cookie/refresh 自动轮换）。
+ *
+ * - 管理器可读 HttpOnly SESSDATA 且确有变化时：就地替换池内旧副本，避免两份 token 失步。
+ * - 管理器不可读 HttpOnly SESSDATA 时：绝不混拼旧 SESSDATA 与新 bili_jct，仅回报 drifted=true 供界面告警。
+ */
+export async function syncBrowserSessionToPool() {
+  const docMid = readCookieMid();
+  const docCsrf = readCookieCsrf();
+  if (!docMid) return { synced: false, drifted: false, reason: 'no-cookie-mid' };
+  const acc = list().find((a) => a.mid && a.mid === docMid);
+  if (!acc) return { synced: false, drifted: false, reason: 'not-in-pool' };
+
+  const bc = await readBrowserIdentityCookies();
+  const stored = parseCookie(acc.cookie);
+  const canSyncCookie =
+    bc && bc.hasSessdata && bc.fields && (!bc.fields.DedeUserID || String(bc.fields.DedeUserID) === docMid);
+
+  if (!canSyncCookie) {
+    return {
+      synced: false,
+      drifted: detectCsrfDrift(acc, docMid, docCsrf),
+      accountId: acc.id,
+      reason: 'httponly-unreadable'
+    };
+  }
+
+  const sessChanged = bc.fields.SESSDATA !== stored.SESSDATA;
+  const fieldChanged = IDENTITY_COOKIE_KEYS.some((k) => bc.fields[k] && bc.fields[k] !== stored[k]);
+  if (!sessChanged && !fieldChanged) {
+    return { synced: false, drifted: false, accountId: acc.id };
+  }
+
+  const wouldDropCsrf = sessChanged && !bc.fields.bili_jct && !!stored.bili_jct && !acc.invalid;
+  if (wouldDropCsrf) {
+    return {
+      synced: false,
+      drifted: detectCsrfDrift(acc, docMid, docCsrf),
+      accountId: acc.id,
+      reason: 'missing-csrf'
+    };
+  }
+
+  const merged = sessChanged ? { ...bc.fields } : { ...stored, ...bc.fields };
+  if (!merged.DedeUserID) merged.DedeUserID = docMid;
+  const nextCookie = IDENTITY_COOKIE_KEYS.filter((k) => merged[k])
+    .map((k) => `${k}=${merged[k]}`)
+    .join('; ');
+
+  const res = addAccount(nextCookie, {
+    mid: acc.mid,
+    uname: acc.uname,
+    face: acc.face,
+    vipStatus: acc.vipStatus,
+    vipType: acc.vipType,
+    vipDueDate: acc.vipDueDate,
+    checkedAt: sessChanged ? 0 : acc.checkedAt
+  });
+  if (!res.ok) return { synced: false, drifted: false, accountId: acc.id, reason: res.reason };
+
+  syncLegacyMirror();
+  resetCache();
+  pushConfig(liveConfig());
+  invalidateBrowserWho();
+  log.info(TEXT.startup.credsSynced, acc.uname || acc.mid);
+  return { synced: true, drifted: false, id: res.id, oldId: acc.id };
 }
 
 export function invalidateBrowserWho() {
@@ -446,6 +546,9 @@ export async function switchLoginTo(id) {
       written: already.written
     };
   }
+  if (curCookieMid && curCookieMid !== target.mid) {
+    await syncBrowserSessionToPool().catch(() => {});
+  }
   // 切换前「已知存在」的字段：优先用当前登录账号记录（而非借用源）＋ 页面 document.cookie，
   // 避免「当前登录 A、借用 B」切到 C 时漏删 A 独有的 sid 等字段。
   const prevAcc = activeAccount();
@@ -482,6 +585,7 @@ export async function switchLoginTo(id) {
  * 软登出：清空浏览器本地持久化身份 Cookie，保留池内凭据与服务端会话。
  */
 export async function softLogout() {
+  await syncBrowserSessionToPool().catch(() => {});
   const result = await clearBrowserIdentityCookies();
   if (!result.ok) {
     return {
@@ -533,6 +637,9 @@ function buildOverview(overrideBrowserMid) {
   const borrow = resolveBorrow();
   const borrowAcc = borrow.account;
   const cookieMid = readCookieMid();
+  const cookieCsrf = readCookieCsrf();
+  const curPoolAcc = cookieMid ? accounts.find((a) => a.mid && a.mid === cookieMid) : null;
+  const credDrifted = detectCsrfDrift(curPoolAcc, cookieMid, cookieCsrf);
   const cacheStillValid = !(browserWhoCache.at > 0 && browserWhoCache.cookieMid && !cookieMid);
   const currentBrowserMid =
     overrideBrowserMid !== undefined
@@ -550,7 +657,8 @@ function buildOverview(overrideBrowserMid) {
     checkedAt: a.checkedAt,
     stale: needsProbe(a),
     isActive: !!currentBrowserMid && !!a.mid && a.mid === currentBrowserMid,
-    isBorrow: !!borrowAcc && a.id === borrowAcc.id
+    isBorrow: !!borrowAcc && a.id === borrowAcc.id,
+    credDrifted: !!(cookieMid && a.mid && a.mid === cookieMid && credDrifted)
   }));
   return {
     rows,
@@ -563,7 +671,8 @@ function buildOverview(overrideBrowserMid) {
     canWrite: canWriteCookies(),
     hasCsrf: !!getBCsrf(),
     effectiveMasked: hasCookie() ? maskSummary() : '',
-    browserMid: currentBrowserMid
+    browserMid: currentBrowserMid,
+    credDrifted
   };
 }
 
@@ -848,7 +957,8 @@ export async function importEncryptedBackup(rawText, password, opts = {}) {
       face: item.face || '',
       vipStatus: keepLocalMeta ? undefined : item.vipStatus || 0,
       vipType: keepLocalMeta ? undefined : item.vipType || 0,
-      vipDueDate: keepLocalMeta ? undefined : item.vipDueDate || 0
+      vipDueDate: keepLocalMeta ? undefined : item.vipDueDate || 0,
+      checkedAt: keepLocalMeta ? undefined : Number(item.checkedAt) || 0
     });
     if (!res.ok) continue;
     if (res.isNew) added++;
@@ -860,6 +970,8 @@ export async function importEncryptedBackup(rawText, password, opts = {}) {
       (payload.borrowId && merged.find((a) => a.id === payload.borrowId)) ||
       (payload.borrowMid && merged.find((a) => a.mid && a.mid === String(payload.borrowMid)));
     if (hitBorrow) setBorrowId(hitBorrow.id);
+  } else if (opts.applySettings && payload.borrowId === '' && !payload.borrowMid) {
+    setBorrowId(null);
   }
   if (opts.applySettings && (payload.activeId || payload.activeMid)) {
     const hitActive =
@@ -870,17 +982,22 @@ export async function importEncryptedBackup(rawText, password, opts = {}) {
   if (opts.applySettings && payload.settings && typeof payload.settings === 'object') {
     const s = payload.settings;
     if (typeof s.enabled === 'boolean') store.setEnabled(s.enabled);
-    if (typeof s.borrowScope === 'string') store.setBorrowScope(s.borrowScope);
+    if (typeof s.borrowScope === 'string' && BORROW_SCOPES.includes(s.borrowScope))
+      store.setBorrowScope(s.borrowScope);
     if (typeof s.patchUi === 'boolean') store.setPatchUi(s.patchUi);
     if (typeof s.softLogout === 'boolean') store.setSoftLogout(s.softLogout);
     if (typeof s.prefetch === 'boolean') store.setPrefetch(s.prefetch);
     if (typeof s.quickSwitch === 'boolean') store.setQuickSwitch(s.quickSwitch);
-    if (typeof s.quality === 'string') store.setQuality(s.quality);
-    if (typeof s.liveQn === 'string') store.setLiveQn(s.liveQn);
-    if (typeof s.region === 'string') store.setRegion(s.region);
-    if (typeof s.codec === 'string') store.setCodec(s.codec);
-    if (typeof s.audioPref === 'string') store.setAudioPref(s.audioPref);
-    if (typeof s.cdnMode === 'string') store.setCdnMode(s.cdnMode);
+    if (typeof s.quality === 'string' && Object.prototype.hasOwnProperty.call(QUALITY_PRESETS, s.quality))
+      store.setQuality(s.quality);
+    if (typeof s.liveQn === 'string' && Object.prototype.hasOwnProperty.call(LIVE_QN_PRESETS, s.liveQn))
+      store.setLiveQn(s.liveQn);
+    if (typeof s.region === 'string' && Object.prototype.hasOwnProperty.call(REGION_MODES, s.region))
+      store.setRegion(s.region);
+    if (typeof s.codec === 'string' && Object.prototype.hasOwnProperty.call(CODEC_PRESETS, s.codec))
+      store.setCodec(s.codec);
+    if (typeof s.audioPref === 'string' && AUDIO_PREFS.includes(s.audioPref)) store.setAudioPref(s.audioPref);
+    if (typeof s.cdnMode === 'string' && CDN_MODES.includes(s.cdnMode)) store.setCdnMode(s.cdnMode);
     else if (typeof s.preferCdn === 'boolean') store.setPreferCdn(s.preferCdn);
   }
   syncLegacyMirror();

@@ -118,9 +118,9 @@ export function reorderStreams(root, codecPref = 'auto', audioPref = 'hi') {
 }
 
 const CDN_MIRROR_PATTERNS = {
-  ali: /mirrorali/i,
-  cos: /mirrorcos/i,
-  hw: /mirrorhw/i
+  ali: /(?:mirror|estg)(?:ali|oss)/i,
+  cos: /(?:mirror|estg)cos/i,
+  hw: /(?:mirror|estg)hw/i
 };
 
 /**
@@ -148,9 +148,9 @@ export function scoreCdnUrl(raw, cdnMode = 'auto') {
     (u.port && u.port !== '443' && u.port !== '80');
   if (isPcdn) return 2;
   const isOfficialUpos =
-    /^upos-[a-z0-9-]+-mirror[a-z0-9-]*\.bilivideo\.com$/i.test(host) ||
-    /^upos-[a-z0-9-]+\.bilivideo\.com$/i.test(host) ||
-    /^cn-[a-z0-9-]+\.bilivideo\.com$/i.test(host);
+    /^upos-[a-z0-9-]+-mirror[a-z0-9-]*\.bilivideo\.(?:com|cn)$/i.test(host) ||
+    /^upos-[a-z0-9-]+\.bilivideo\.(?:com|cn)$/i.test(host) ||
+    /^cn-[a-z0-9-]+\.bilivideo\.(?:com|cn)$/i.test(host);
   if (!isOfficialUpos) return 1;
   const mirrorRe = typeof cdnMode === 'string' ? CDN_MIRROR_PATTERNS[cdnMode] : null;
   if (mirrorRe && mirrorRe.test(host)) return -1;

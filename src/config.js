@@ -107,8 +107,9 @@ export const PROBE_TTL_MS = 24 * 60 * 60 * 1000;
  *
  * 必须整组换，混着发就是线上最典型的故障：
  *   · SESSDATA / bili_jct  —— 身份与 csrf，番剧 OGV 静默失败就是这两者不同源
- *   · sid                   —— 与 SESSDATA 成对的服务端会话，绝不能跨账号沿用（见 findings §11）
  *   · DedeUserID(+__ckMd5)  —— 前端按它判断「我是谁」，不换会出现头像与昵称错位
+ *   · sid 不再入池存储 —— 实测由 api.bilibili.com/x/player/wbi/v2 在缺失时自动下发
+ *     （匿名请求亦然），改放到 SESSION_CLEAR_COOKIE_KEYS 中在切号与软登出时显式删除。
  *
  * **设备字段刻意不在这里**（buvid* / bili_ticket / b_nut / b_lsid / _uuid）：
  * 它们属于**浏览器这台设备**，不属于任何一个账号。切号时写进去会造成两个问题 ——
@@ -122,7 +123,10 @@ export const PROBE_TTL_MS = 24 * 60 * 60 * 1000;
  *
  * 清单之外的 Cookie 一律不动 —— 写错一个无关字段比留着旧值更糟。
  */
-export const IDENTITY_COOKIE_KEYS = ['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid'];
+export const IDENTITY_COOKIE_KEYS = ['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5'];
+
+/** 切号与软登出时需一并清理、但不存入账号池的服务端会话 Cookie（服务端会自动重发） */
+export const SESSION_CLEAR_COOKIE_KEYS = ['sid'];
 
 /**
  * 这些字段写回时必须带上 HttpOnly 标记。

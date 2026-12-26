@@ -19,7 +19,7 @@
  * 能力探测：不同管理器提供的 API 名字不一样（GM.cookie.* 优先，退回 GM_setCookie）。
  * 两者都没有时如实报告不可用 —— 不能假装成功，也不能拿别的方式糊弄过去。
  */
-import { IDENTITY_COOKIE_KEYS, HTTP_ONLY_COOKIE_KEYS } from '../config.js';
+import { IDENTITY_COOKIE_KEYS, SESSION_CLEAR_COOKIE_KEYS, HTTP_ONLY_COOKIE_KEYS } from '../config.js';
 import { parseCookie } from './cookie.js';
 import { TEXT } from './text.js';
 import { log } from './log.js';
@@ -406,10 +406,13 @@ export async function applyAccount(cookieString, staleKeys = []) {
   const removed = [];
   if (staleKeys.length) {
     for (const key of staleKeys) {
-      if (target[key] !== undefined) continue; // 目标账号本来就有，不删
+      if (!SESSION_CLEAR_COOKIE_KEYS.includes(key) && target[key] !== undefined) continue; // 目标账号本来就有，不删（sid 等会话字段例外）
       try {
         if (level >= 2) {
           await gmCookieDelete({ name: key, url: 'https://www.bilibili.com/' });
+          await gmCookieDelete({ name: key, domain: COOKIE_DOMAIN, url: 'https://www.bilibili.com/' }).catch(
+            () => {}
+          );
           await gmCookieDelete({
             name: key,
             domain: 'www.bilibili.com',
@@ -458,7 +461,7 @@ export async function clearBrowserIdentityCookies() {
       : '';
   const removed = [];
   const errors = [];
-  for (const key of IDENTITY_COOKIE_KEYS) {
+  for (const key of [...IDENTITY_COOKIE_KEYS, ...SESSION_CLEAR_COOKIE_KEYS]) {
     try {
       if (level >= 2) {
         await gmCookieDelete({ name: key, url: 'https://www.bilibili.com/' });
@@ -527,7 +530,9 @@ export function presentIdentityKeys(extraCookie) {
   const names = new Set();
   const add = (cookieText) => {
     const p = parseCookie(cookieText);
-    for (const k of Object.keys(p)) if (IDENTITY_COOKIE_KEYS.includes(k)) names.add(k);
+    for (const k of Object.keys(p)) {
+      if (IDENTITY_COOKIE_KEYS.includes(k) || SESSION_CLEAR_COOKIE_KEYS.includes(k)) names.add(k);
+    }
   };
   add(extraCookie || '');
   add((typeof document !== 'undefined' && document.cookie) || '');
@@ -535,8 +540,8 @@ export function presentIdentityKeys(extraCookie) {
 }
 
 /**
- * 判断切换后还需要删哪些字段：目标账号没有、而浏览器里有的身份字段。
- * 纯计算，不碰浏览器。
+ * 判断切换后还需要删哪些字段：目标账号没有、而浏览器里有的身份字段，
+ * 以及切号时需强制清理的会话字段（如 sid）。纯计算，不碰浏览器。
  *
  * @param {string} targetCookie 目标账号的 Cookie
  * @param {Set<string>|Iterable<string>} presentKeys 已知存在的字段名
@@ -547,6 +552,9 @@ export function staleKeysFor(targetCookie, presentKeys) {
   for (const key of IDENTITY_COOKIE_KEYS) {
     if (!presentKeys || !presentKeys.has(key)) continue; // 浏览器里没有，无需删
     if (target[key] !== undefined) continue; // 目标账号有，会被覆盖写
+    stale.push(key);
+  }
+  for (const key of SESSION_CLEAR_COOKIE_KEYS) {
     stale.push(key);
   }
   return stale;

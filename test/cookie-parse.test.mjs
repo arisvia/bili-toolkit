@@ -115,15 +115,15 @@ console.log('\n[4] 预设挑选');
     min.length === 2 && min.includes('SESSDATA') && min.includes('bili_jct'),
     min
   );
-  // 默认集是「借用 + 切号都够」：身份字段全留，设备字段全不留
+  // 默认集是「借用 + 切号都够」：4 个真实身份字段全留，设备字段与自动重发的 sid 全不留
   check(
-    'essential 含全部身份字段',
-    ['SESSDATA', 'bili_jct', 'DedeUserID', 'sid'].every((k) => ess.includes(k)),
+    'essential 含全部真实身份字段',
+    ['SESSDATA', 'bili_jct', 'DedeUserID'].every((k) => ess.includes(k)),
     ess
   );
   check('essential 不含设备字段（实测无影响，且切号时不该动）', !ess.includes('buvid3'), ess);
   check('essential 不含无关字段', !ess.includes('bmg_af_sc') && !ess.includes('rpdid'), ess);
-  check('sid 是身份字段不是「别混用」', ess.includes('sid'), ess);
+  check('sid 归为浏览器自带（不入池存储，由服务端自动重发）', !ess.includes('sid'), ess);
   check('all 保留全部（含设备字段，给保守派用）', all.length === Object.keys(fields).length, all);
   check('min 缺 bili-jct 变体也算', pickFields({ SESSDATA: '1', 'bili-jct': '2' }, 'min').length === 2);
 
@@ -148,21 +148,28 @@ console.log('\n[4b] 设备字段分级与切号白名单');
   for (const k of deviceKeys) {
     check(`${k} 归为「浏览器自带」`, tierOf(k).tier === 'auto', tierOf(k));
   }
-  for (const k of ['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid']) {
+  for (const k of ['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5']) {
     check(`${k} 不归为设备字段`, tierOf(k).tier !== 'auto', tierOf(k));
   }
+  check('sid 归为「浏览器自带」', tierOf('sid').tier === 'auto', tierOf('sid'));
   // 切号白名单里绝不能出现设备字段：否则每次切号都会把它们当「旧号残留」删掉，
   // 破坏浏览器自己的设备指纹（这个 bug 真实发生过）
-  const { IDENTITY_COOKIE_KEYS, HTTP_ONLY_COOKIE_KEYS } = await load('src/config.js');
+  const { IDENTITY_COOKIE_KEYS, SESSION_CLEAR_COOKIE_KEYS, HTTP_ONLY_COOKIE_KEYS } =
+    await load('src/config.js');
   check(
     '切号白名单不含任何设备字段',
     !IDENTITY_COOKIE_KEYS.some((k) => deviceKeys.includes(k)),
     IDENTITY_COOKIE_KEYS
   );
   check(
-    '切号白名单只含身份字段',
-    IDENTITY_COOKIE_KEYS.join() === 'SESSDATA,bili_jct,DedeUserID,DedeUserID__ckMd5,sid',
+    '切号白名单只含 4 个真实身份字段',
+    IDENTITY_COOKIE_KEYS.join() === 'SESSDATA,bili_jct,DedeUserID,DedeUserID__ckMd5',
     IDENTITY_COOKIE_KEYS
+  );
+  check(
+    'SESSION_CLEAR_COOKIE_KEYS 包含 sid',
+    Array.isArray(SESSION_CLEAR_COOKIE_KEYS) && SESSION_CLEAR_COOKIE_KEYS.join() === 'sid',
+    SESSION_CLEAR_COOKIE_KEYS
   );
   // 实测：真实浏览器 Cookie jar 里只有 SESSDATA 是 HttpOnly，
   // bili_jct / sid / DedeUserID 都不是。站点自己的 axios 拦截器

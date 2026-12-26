@@ -313,6 +313,8 @@ export function getPageVideoTitle(customInfo) {
     title = (typeof document !== 'undefined' ? document.title : '') || '';
   }
   title = title
+    .replace(/-(?:番剧|电影|纪录片|国创|电视剧|综艺)-高清正版在线观看.*$/i, '')
+    .replace(/[-_]bilibili[-_]哔哩哔哩.*$/i, '')
     .replace(/_哔哩哔哩_bilibili.*$/i, '')
     .replace(/_哔哩哔哩.*$/i, '')
     .replace(/\s*-\s*哔哩哔哩.*$/i, '')

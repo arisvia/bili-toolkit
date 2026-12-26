@@ -1,5 +1,7 @@
 dist/
 node_modules/
 package-lock.json
+bili-toolkit-backup-*.json
+.openidea/
 credentials/
 *.md

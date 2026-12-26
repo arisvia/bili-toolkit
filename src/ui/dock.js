@@ -33,7 +33,7 @@ export function createDockRenderer({ getRoot, getState, onToggleBorrow, onBorrow
     lastTrayFingerprint = fp;
 
     const focusedId = tray.contains(document.activeElement) ? document.activeElement.dataset?.id : null;
-    tray.innerHTML = '';
+    tray.textContent = '';
 
     const head = el('div', 'dock-tray-head');
     head.appendChild(el('span', '', TEXT.dock.quickSwitch));
@@ -71,6 +71,7 @@ export function createDockRenderer({ getRoot, getState, onToggleBorrow, onBorrow
         const img = el('img', 'avatar');
         img.src = r.face;
         img.referrerPolicy = 'no-referrer';
+        img.alt = '';
         item.appendChild(img);
       } else {
         const init = el('span', 'avatar avatar-initial', (r.uname || r.mid || '?')[0]);
@@ -110,7 +111,11 @@ export function createDockRenderer({ getRoot, getState, onToggleBorrow, onBorrow
           alert(TEXT.notify.switchUnsupportedLong);
           return;
         }
-        if (o.browserMid && !store.isQuickSwitch() && !confirm(TEXT.pool.confirms.switch)) return;
+        if (o.credDrifted && o.browserMid) {
+          if (!confirm(TEXT.pool.confirms.switchDrifted)) return;
+        } else if (o.browserMid && !store.isQuickSwitch() && !confirm(TEXT.pool.confirms.switch)) {
+          return;
+        }
         switchLoginTo(r.id).then((sw) => {
           if (sw.ok && sw.needReload) location.reload();
           else if (!sw.ok) alert(sw.reason || TEXT.notify.switchFail);

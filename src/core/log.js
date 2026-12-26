@@ -156,7 +156,13 @@ function normalizeHost(rawHost) {
 /** 记录一次播放流信息；cache=true 表示来自缓存而非新请求 */
 export function setCurrentMedia(epId, summary, cache) {
   const vids = (summary && summary.videoStreams) || [];
-  if (stats.current && stats.current.videoStreams > 0 && vids.length === 0 && (!summary || !summary.durl)) {
+  if (
+    !String(epId || '').startsWith('live') &&
+    stats.current &&
+    stats.current.videoStreams > 0 &&
+    vids.length === 0 &&
+    (!summary || !summary.durl)
+  ) {
     return;
   }
   const maxVidQuality = vids.reduce((m, v) => Math.max(m, v.id || 0), 0);

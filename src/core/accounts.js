@@ -239,7 +239,8 @@ export function addAccount(cookieInput, meta = {}) {
     vipStatus: sameCookie && meta.vipStatus === undefined ? existing.vipStatus : meta.vipStatus,
     vipType: sameCookie && meta.vipType === undefined ? existing.vipType : meta.vipType,
     vipDueDate: sameCookie && meta.vipDueDate === undefined ? existing.vipDueDate : meta.vipDueDate,
-    checkedAt: sameCookie ? existing.checkedAt : 0,
+    checkedAt:
+      meta.checkedAt !== undefined ? Number(meta.checkedAt) || 0 : sameCookie ? existing.checkedAt : 0,
     addedAt: (existing && existing.addedAt) || Date.now()
   });
 

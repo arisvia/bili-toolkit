@@ -26,3 +26,4 @@ credentials/
 # 临时文件
 .commit-msg.tmp
 .code-review-graph/
+bili-toolkit-backup-*.json
