@@ -36,6 +36,7 @@ import { createPrefetcher } from './prefetch.js';
   let doPrefetch = !!CFG.prefetch;
   let softLogout = CFG.softLogout !== false;
   let region = CFG.region || 'off';
+  let feedMode = CFG.feedMode || 'off';
 
   let sandboxAlive = true;
   const pending = Object.create(null);
@@ -152,6 +153,20 @@ import { createPrefetcher } from './prefetch.js';
     return hit(u, LOCAL_ENTRIES, null);
   }
 
+  function isFeedRcmdTarget(u) {
+    try {
+      const p = new URL(u);
+      return (
+        p.protocol === 'https:' &&
+        p.hostname === 'api.bilibili.com' &&
+        (p.pathname === '/x/web-interface/wbi/index/top/feed/rcmd' ||
+          p.pathname === '/x/web-interface/index/top/feed/rcmd')
+      );
+    } catch (e) {
+      return false;
+    }
+  }
+
   function isLogoutTarget(u, method) {
     let parsed;
     try {
@@ -253,6 +268,7 @@ import { createPrefetcher } from './prefetch.js';
     if (typeof cfg.prefetch === 'boolean') doPrefetch = cfg.prefetch;
     if (typeof cfg.softLogout === 'boolean') softLogout = cfg.softLogout;
     if (typeof cfg.region === 'string') region = cfg.region;
+    if (typeof cfg.feedMode === 'string') feedMode = cfg.feedMode;
     const nextCanBorrow = effCanBorrow();
     updateSsHooks();
     patchSsUser();
@@ -505,6 +521,13 @@ import { createPrefetcher } from './prefetch.js';
         return;
       }
 
+      if (isTop && isHomePath() && feedMode === 'anon' && isFeedRcmdTarget(st.url)) {
+        try {
+          this.withCredentials = false;
+        } catch (e) {}
+        return origSend.apply(this, arguments);
+      }
+
       if (!skipPage() && isSandboxTarget(st.url, st.method)) {
         st.handled = true;
         const self = this;
@@ -584,6 +607,18 @@ import { createPrefetcher } from './prefetch.js';
             ? makeResponse(res, url, respWin)
             : origFetch.apply(self, args)
         );
+      }
+
+      if (isTop && isHomePath() && feedMode === 'anon' && isFeedRcmdTarget(url)) {
+        const omitInit = Object.assign({}, init || {}, { credentials: 'omit' });
+        if (
+          typeof input !== 'string' &&
+          typeof targetWin.Request === 'function' &&
+          input instanceof targetWin.Request
+        ) {
+          return origFetch.call(self, new targetWin.Request(input, omitInit));
+        }
+        return origFetch.call(self, input, omitInit);
       }
 
       if (!skipPage() && isSandboxTarget(url, method)) {

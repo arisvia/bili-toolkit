@@ -16,6 +16,9 @@ import {
   getFfmpegCommand,
   getAria2Command
 } from '../core/stream-export.js';
+import { getPageCoverUrl, downloadSubtitleSrt } from '../features/media-assets.js';
+import { findActiveVideo, captureVideoFrame } from '../features/player-ux.js';
+import { buildCleanShareUrl } from '../features/url-clean.js';
 import { el, row, mkBtn } from './dom.js';
 
 function trackKey(track, kind) {
@@ -92,8 +95,65 @@ export function createStreamExportDrawer(idPrefix) {
   const tip = el('div', 'hint', t.dashOnlyHint);
   const statusMsg = el('div', 'msg');
 
-  controls.append(videoRow, audioRow, btns, tip, statusMsg);
-  body.append(emptyHint, controls);
+  const assetsBox = el('div', 'export-assets');
+  assetsBox.appendChild(el('div', 'lbl', t.assetsLabel));
+  const assetBtns = el('div', 'btns');
+  const openCoverBtn = mkBtn(
+    t.openCover,
+    async () => {
+      const url = getPageCoverUrl();
+      if (!url) {
+        say(t.coverUnavailable, '#e6a23c');
+        return;
+      }
+      try {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      } catch {}
+      await copyText(url);
+      say(t.coverOpened, '#00a396');
+    },
+    { className: 'act xs' }
+  );
+  const shotBtn = mkBtn(
+    t.screenshot,
+    async () => {
+      const v = findActiveVideo();
+      const res = await captureVideoFrame(v, getPageVideoTitle());
+      if (res.ok) say(t.shotDone(res.width, res.height), '#00a396');
+      else say(res.reason === 'failed' ? t.shotFailed : t.shotUnavailable, '#e6a23c');
+    },
+    { className: 'act xs' }
+  );
+  const subBtn = mkBtn(
+    t.exportSub,
+    async () => {
+      subBtn.disabled = true;
+      say(t.subLoading, 'var(--fg)');
+      try {
+        const res = await downloadSubtitleSrt();
+        if (res.ok) say(t.subDone(res.lanDoc, res.count), '#00a396');
+        else if (res.reason === 'empty') say(t.subEmpty, '#e6a23c');
+        else if (res.reason === 'noVideo') say(t.subNoVideo, '#e6a23c');
+        else say(t.subFailed, '#f56c6c');
+      } finally {
+        subBtn.disabled = false;
+      }
+    },
+    { className: 'act xs' }
+  );
+  const cleanUrlBtn = mkBtn(
+    t.copyCleanUrl,
+    async () => {
+      const ok = await copyText(buildCleanShareUrl(location.href));
+      say(ok ? t.cleanUrlCopied : t.copyFailed, ok ? '#00a396' : '#e6a23c');
+    },
+    { className: 'act xs' }
+  );
+  assetBtns.append(openCoverBtn, shotBtn, subBtn, cleanUrlBtn);
+  assetsBox.appendChild(assetBtns);
+
+  controls.append(videoRow, audioRow, btns, tip);
+  body.append(emptyHint, controls, assetsBox, statusMsg);
   drawer.appendChild(body);
   wrap.appendChild(drawer);
 

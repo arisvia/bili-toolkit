@@ -1,18 +1,4 @@
-/**
- * WBI 签名（B 站接口鉴权）。
- *
- * 正确流程：
- *   1. 取 img_key / sub_key —— 现以 /x/web-interface/nav 的 data.wbi_img 为主源
- *      （旧的 /x/web-interface/wbi/img 已下线，见 session.js 与 docs/findings.md）
- *   2. 按固定置换表拼出 32 位 mixinKey
- *   3. 参数（含 wts）按 key 升序、值做 encodeURIComponent 并去掉 !'()* 后拼接
- *   4. md5(query + mixinKey) -> w_rid
- *
- * 关于「改参数不重签会 -403」：实测服务端**当前并不校验** w_rid
- * （带签名 / 全零签名 / 完全不带都返回 code=0）。
- * 重签保留是为了「万一恢复校验」，且改参数后重签总是安全的，
- * 但不要把它当成当前生效的必要步骤。
- */
+/** WBI 签名（/x/web-interface/nav 提取密钥 → 置换表 → md5 w_rid）。 */
 import { md5 } from './md5.js';
 
 const MIXIN_KEY_ENC_TAB = [
@@ -29,12 +15,7 @@ export function buildMixinKey(imgKey, subKey) {
   return out;
 }
 
-/**
- * 从响应里抽出 img_key / sub_key 并预先算好 mixinKey。
- * 兼容两种形状：
- *   /x/web-interface/wbi/img  -> data.img_url / data.sub_url
- *   /x/web-interface/nav      -> data.wbi_img.img_url / data.wbi_img.sub_url
- */
+/** 提取 img_key / sub_key 并计算 mixinKey（兼容 nav 与 wbi/img 两种结构） */
 export function extractWbiKeys(json) {
   const d = json && json.data;
   if (!d) return null;
@@ -61,12 +42,7 @@ function buildQueryString(params) {
   return pairs.map(([k, v]) => `${k}=${v}`).join('&');
 }
 
-/**
- * 给 URL 补/重算 w_rid。
- * @param {URL} url 待签名的 URL（不会被修改）
- * @param {string} mixinKey
- * @returns {URL} 含正确 wts / w_rid 的新 URL
- */
+/** 为 URL 补齐或重算 wts / w_rid 签名 */
 export function signUrl(url, mixinKey) {
   const u = new URL(url.href);
   u.searchParams.delete('w_rid');

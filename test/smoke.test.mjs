@@ -341,6 +341,13 @@ console.log('\n[9] 构建产物');
   check('钩子源码已内联（占位符保留待运行时替换）', dist.includes('__BILI_VIP_CFG__'));
   check('内联配置已序列化进代码', dist.includes('"sandboxEntries"') || dist.includes('sandboxEntries'));
   check('包含 wbi mixin 表', dist.includes('MIXIN_KEY_ENC_TAB') || dist.includes('46,47,18,2,53'));
+  check(
+    '样式表已构建期压缩且保留 @@ 占位符',
+    (dist.includes('replaceAll("@@"') || dist.includes("replaceAll('@@'")) &&
+      dist.includes('@keyframes @@-pulse')
+  );
+  check('产物无冗余 @__PURE__ 注解', !dist.includes('/* @__PURE__ */'));
+  check('产物不含 uqr 内部注释', !dist.includes('-- Private helper methods'));
   check('产物可再次解析', (await esbuild.transform(dist, { loader: 'js' })).code.length > 0);
 }
 

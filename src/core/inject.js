@@ -17,21 +17,18 @@ export function buildHookConfig(token) {
     ns: NS,
     token,
     hosts: HOSTS,
-    // 钩子里路径+方法是精确匹配的，代理端点与合并端点都需要转交沙箱
     sandboxEntries: ENDPOINTS.map((ep) => ({ host: ep.host, path: ep.path, method: ep.method })),
     localEntries: LOCAL_PATCH_PATHS.map((p) => ({ host: p.host, path: p.path })),
     timeoutMs: DEFAULTS.timeoutMs,
-    // 首屏先挡掉 SSR 播放数据，强制播放器走 playurl（即便 GM 存储短暂未就绪也能防止先消费试看流）。
     hidePlayinfo: enabled,
-    // 是否具备真实借用条件（总开关开启且有可用账号），用于控制播放器接管与 reload。
     canBorrow: enabled && hasB,
-    // 是否改写页面会员标志并清理试看提示条 / 收银台：必须同时开启总开关、界面伪装且有可用账号。
     patchVip: enabled && patchUi && hasB,
     borrowScope: store.getBorrowScope(),
     patchUi,
     prefetch: store.isPrefetch(),
     softLogout: store.isSoftLogout(),
-    region: store.getRegion()
+    region: store.getRegion(),
+    feedMode: store.getFeedMode()
   };
 }
 
@@ -48,7 +45,8 @@ export function liveConfig() {
     patchUi,
     prefetch: store.isPrefetch(),
     softLogout: store.isSoftLogout(),
-    region: store.getRegion()
+    region: store.getRegion(),
+    feedMode: store.getFeedMode()
   };
 }
 

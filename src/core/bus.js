@@ -1,10 +1,4 @@
-/**
- * 沙箱 ↔ 主世界 的消息通道。
- *
- * 安全边界在这里：沙箱收到请求后会**独立**用 endpoints 表复检 host/method/path，
- * 只有命中白名单才允许携带 B 的 Cookie。页面脚本即使伪造消息、猜到令牌，
- * 也无法让脚本把 B 的凭证发往白名单之外的目标。
- */
+/** 沙箱 ↔ 主世界消息通道（独立复检白名单）。 */
 import { NS } from '../config.js';
 import { handleRequest, prefetch, summarize } from './proxy.js';
 import { log, stats, setCurrentMedia, clearCurrentMedia } from './log.js';
@@ -12,6 +6,13 @@ import { softLogout } from './switcher.js';
 import { recordMediaStreams, resetStreamExport } from './stream-export.js';
 
 let channelToken = '';
+const routeListeners = new Set();
+
+/** 订阅 SPA 路由变化事件（主世界钩子 pushState / popstate 转发）。 */
+export function onRouteChange(fn) {
+  if (typeof fn === 'function') routeListeners.add(fn);
+  return () => routeListeners.delete(fn);
+}
 
 export function setToken(t) {
   channelToken = String(t || '');
@@ -43,16 +44,11 @@ export function reloadPlayer() {
   return true;
 }
 
-// 这里原本有个 notifyReady()，往钩子发 type:'ready'。钩子从来没监听这个类型，
-// 沙箱也从来没调用过这个函数 —— 握手方向是单向的（钩子 hello → 沙箱 welcome）。
-// 真要报状态，钩子回的是 'pong'（见 pingHook / getHookSelfCheck）。
-
 function respond(id, data) {
   post(Object.assign({ type: 'resp', id, token: channelToken }, data));
 }
 
 let hookAlive = false;
-/** 钩子自检结果。null = 还没问过；对象见 hook.js 的 selfState() 字段说明 */
 let hookSelfCheck = null;
 export function isHookAlive() {
   return hookAlive;
@@ -61,13 +57,6 @@ export function getHookSelfCheck() {
   return hookSelfCheck;
 }
 
-/**
- * 问一次钩子的当前状态。
- *
- * 为什么要主动 ping 而不只是等 hello：hello 只能证明「脚本跑起来了」，
- * 而最难查的故障是「首次不生效、切画质后才行」—— 那时钩子活着，
- * 拦截链路却可能根本没接上。面板打开时问一次，把静默故障变成可见信号。
- */
 export function pingHook() {
   if (!hookAlive) return false;
   post({ type: 'ping', token: channelToken });
@@ -160,6 +149,11 @@ export function startBus(getConfig) {
       case 'routeChange': {
         clearCurrentMedia();
         resetStreamExport();
+        for (const fn of routeListeners) {
+          try {
+            fn(d.path || '');
+          } catch {}
+        }
         break;
       }
       case 'stats': {
@@ -171,6 +165,5 @@ export function startBus(getConfig) {
     }
   });
 
-  // 页面导航不会重置钩子，但会清掉 __playinfo__；这里不做处理，由钩子自己监听
   log.debug('消息通道已启动');
 }

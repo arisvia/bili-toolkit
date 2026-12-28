@@ -1,9 +1,4 @@
-/**
- * 首屏与 SPA 路由切换时的播放地址预热（UGC 普通投稿 + OGV 新版番剧）。
- *
- * 番剧必须预热播放器起播实际用的 `/pgc/player/web/v2/playurl` 且带 `drm_tech_type=2`
- * （两者都进缓存键，缺一个预热就撞不上）。轮询不能限时：切集随时可能发生。
- */
+/** 首屏与 SPA 路由切换预热（番剧预热 /pgc/player/web/v2/playurl 且带 drm_tech_type=2）。 */
 
 export function createPrefetcher(getState, post, onRouteChange) {
   let lastPrefetchKey = '';
@@ -120,11 +115,7 @@ export function createPrefetcher(getState, post, onRouteChange) {
     // 持续轮询：切集随时可能发生。代价极低 —— 命中 lastPrefetchKey 就直接 return
     setInterval(tryPrefetch, 1200);
 
-    /*
-     * 只包 pushState，不包 replaceState：后者在切画质 / 更新进度时高频调用，
-     * 若也清空 lastPrefetchKey，缓存键为 null 或 ttl=0 时就是无上限的真实网络请求。
-     * 换集 / 换视频由 pushState 与轮询覆盖。
-     */
+    // 仅包 pushState，不包 replaceState（后者切画质/进度时高频调用）
     const origPush = history.pushState;
     if (typeof origPush === 'function') {
       history.pushState = function () {

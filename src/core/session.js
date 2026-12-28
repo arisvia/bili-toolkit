@@ -1,9 +1,4 @@
-/**
- * B 账号会话：Cookie 取用、发送策略探测、wbi 密钥获取、身份自检。
- *
- * 取值入口只有两个，其余模块一律走这里 —— 账号池化之后 Cookie 有多个来源
- * （池内借用源、页面自身、旧版遗留键），分散取值必然会漏掉「切号后拿到旧号 Cookie」这类错。
- */
+/** 借用会话：Cookie 统一取用、发送策略探测、wbi 密钥获取与身份探测。 */
 import { STRATEGIES } from '../config.js';
 import { store } from './store.js';
 import {
@@ -33,12 +28,7 @@ const WBI_URL = 'https://api.bilibili.com/x/web-interface/wbi/img';
 let cachedFingerprint = null;
 let cachedFingerprintFor = '';
 
-/**
- * 当前生效的 Cookie（含设备 Cookie 补齐）。
- *
- * 来源优先级：账号池里的借用源 → 旧版遗留的 b.cookie。
- * 前者是唯一正常的路径，后者只是迁移期的兜底。
- */
+/** 当前生效 Cookie（池内借用源优先，退回旧版 b.cookie，并补齐设备字段） */
 export function getEffectiveCookie() {
   const raw = borrowCookie() || store.getLegacyCookie();
   if (!raw) return '';
@@ -92,13 +82,7 @@ export function setKnownBrowserMid(mid) {
   knownBrowserMid = String(mid || '');
 }
 
-/**
- * 判断当前选中的借用账号是否与浏览器当前登录账号为同一人（同一 mid）。
- *
- * 同号时代理请求不应再走 `anonymous: true + 池内旧副本`：
- * 若池内 SESSDATA 已轮换过期（而管理器无法读取 HttpOnly Cookie 自动刷新），
- * 或管理器丢弃了自定义 Cookie 选项，都会把原本已登录的大会员请求变成匿名 480P。
- */
+/** 借用号与浏览器当前登录号是否同 mid（同号改走原生 Cookie 罐） */
 export function isBorrowSameAsBrowser() {
   const b = resolveBorrow();
   let borrowMid = b.account && b.account.mid ? String(b.account.mid) : '';
@@ -117,19 +101,7 @@ export function isBorrowSameAsBrowser() {
   return !!browserMid && browserMid === borrowMid;
 }
 
-/**
- * 拿 mixinKey（用于 wbi 签名）。
- *
- * 实测：`/x/web-interface/wbi/img` 现在返回 404，该端点已下线；
- * 密钥的真实来源是 `/x/web-interface/nav` 响应里的 `data.wbi_img`。
- * 所以这里以 nav 为主源，旧的 img 端点仅作为兜底（万一将来 nav 形状再变）。
- * 结果按天缓存 —— wbi 密钥每天轮换，且**全池共用**（与账号无关）。
- *
- * 注意：拿不到密钥时代理会自动退回「不抬高参数」的原始请求，
- *      所以这条链路失败的影响是「画质不升级」而不是「无法播放」。
- *
- * @returns {Promise<string|null>}
- */
+/** 获取按天缓存的 mixinKey（nav 为主源，旧 wbi/img 兜底） */
 export function ensureMixinKey() {
   const cached = store.getMixinKey();
   if (cached && cached.date === today() && cached.mixinKey) return Promise.resolve(cached.mixinKey);
@@ -213,9 +185,6 @@ async function fetchWbiImgEndpoint(sameAsBrowser = false) {
   return saveKeys(keys, 'wbi/img');
 }
 
-// 这里原本有个 mixinKeyStatus()（「面板提示画质为什么没升级」用）。
-// 它从没被调用过 —— 面板后来改成在日志与诊断里直接报 wbi 相关的回退，不走这个函数。留着只是个没接线的承诺。
-
 let sessionStrategyFallback = -1;
 
 /** 强制下次重新拉取（用户点了「重新探测」或切换借用源） */
@@ -228,17 +197,7 @@ export function invalidateMixinKey() {
  * 身份探测
  * ------------------------------------------------------------------ */
 
-/**
- * 用一个 Cookie 验证身份，并把结果并入账号池。
- *
- * 探测成功时：若这个 Cookie 已经在池里（指纹相同），就地更新该条目的
- * uname / vipStatus / checkedAt；若不在池里，先收编再标记 —— 这样
- * 「粘贴 → 保存并验证」与「重探」两条路径的副作用是一致的。
- *
- * @param {string} cookie 要测试的 Cookie；不传则用当前借用源
- * @param {{adopt?:boolean}} opts adopt=false 时不把 Cookie 收进池子（纯验证）
- * @returns {Promise<{ok:boolean, reason:string, account?:object, aAccount?:object, strategy?:number, id?:string}>}
- */
+/** 验证 Cookie 身份（adopt=false 时仅探测不入池） */
 export async function probeIdentity(cookie, opts = {}) {
   const adopt = opts.adopt !== false;
   const raw = sanitizeCookie(cookie || borrowCookie() || store.getLegacyCookie());
@@ -256,19 +215,7 @@ export async function probeIdentity(cookie, opts = {}) {
   });
   const aAccount = aRes.ok ? extractMidFromNav(aRes.text) : { mid: '', uname: '', face: '' };
 
-  /*
-   * 「返回的还是页面那个号」本来是判据：说明这一种发送方式没把待测 Cookie 送出去。
-   *
-   * 但导入当前登录账号时，待测 Cookie 恰恰就是页面那个号的 Cookie ——
-   * mid 相同是正确结果，不是串号。
-   * 判定「是否正是当前浏览器账号」：
-   *   1. 读到 document.cookie 里的 SESSDATA 且与待测相同（部分环境可读）；
-   *   2. 待测 Cookie 里的 DedeUserID 明确等于当前浏览器账号的 mid（常规真实浏览器：
-   *      SESSDATA 是 HttpOnly 读不到，但用户粘贴的 Cookie 里有 DedeUserID，
-   *      既然用户粘贴的就是当前号，服务端返回该 mid 属正常）。
-   * 只有在「待测 Cookie 是另一个号（DedeUserID 不同），但服务端仍返回页面的号」时，
-   * 才是真的没送出去（串号）。
-   */
+  // 待测与浏览器同号时 mid 相同属正常结果，但不持久化该发送策略
   const parsedRaw = parseCookie(raw);
   const isSameAsBrowser =
     (!!parsedRaw.SESSDATA && parsedRaw.SESSDATA === browserSessdata()) ||
@@ -357,10 +304,7 @@ export async function probeIdentity(cookie, opts = {}) {
   };
 }
 
-/**
- * 把借用源的 Cookie 与身份继续镜像回旧版键。
- * 降级到旧脚本（或回看排查）时数据还在，也不会因为池子被改动而丢失。
- */
+/** 镜像回旧版单账号键 */
 function mirrorLegacy(cookie, account, strategy) {
   store.setLegacyCookie(cookie);
   store.setLegacyAccount({ ...account, at: Date.now(), strategy });
@@ -381,15 +325,7 @@ export function syncLegacyMirror() {
   store.setLegacyAccount({ ...acc, at: Date.now(), strategy: store.getStrategy() });
 }
 
-/**
- * 读浏览器当前可见的 Cookie（`document.cookie`）。
- *
- * **不假设 SESSDATA 一定读不到** —— 这条结论此前只有 mock 支撑（mock 是照着
- * 结论写的，等于循环论证）。不同浏览器、扩展、站点版本下都可能不一样，
- * 所以运行时探测，结果决定界面给「一键导入」还是「去 DevTools 复制」。
- *
- * @returns {{ok:boolean, cookie:string, hasSessdata:boolean, readable:string[]}}
- */
+/** 运行时读取 document.cookie（不假设 HttpOnly 必然不可读） */
 export function readBrowserCookie() {
   let raw = '';
   try {
@@ -411,20 +347,7 @@ function browserSessdata() {
   }
 }
 
-/**
- * 识别「浏览器当前登录的是谁」—— 用浏览器自己的 Cookie 请求 nav，不带任何覆盖。
- *
- * 这是**能**做到的：nav 会把登录身份原样返回（mid / uname / vipStatus）。
- * 但拿 SESSDATA **本身**去入池则做不到（HttpOnly，见 findings §7/§12）。
- * 两者不是一回事，别混：
- *   · 知道「当前是谁」      → 能（就是本函数）
- *   · 拿到「当前的 Cookie」 → 不能，脚本侧无解，只能从 DevTools 复制
- *
- * 实际用处：当前登录的号若**已经在池子里**，凭证现成，不必再复制一遍；
- * 若不在，就必须如实告诉用户得去复制 —— 不能假装能自动导入。
- *
- * @returns {Promise<{mid:string, uname:string, face:string, vipStatus:number, vipType:number, vipDueDate:number}>} 未登录时 mid 为空
- */
+/** 通过 nav 识别浏览器当前登录账号身份（未登录时 mid 为空） */
 export async function identifyBrowserAccount() {
   try {
     // 不传 cookie → transport 走「用浏览器当前 Cookie」分支，即浏览器真实登录的那个号
@@ -450,13 +373,7 @@ export async function identifyBrowserAccount() {
   }
 }
 
-/**
- * 探测某个池内账号（「重探」按钮与启动期自愈）。传 null 表示探当前借用源。
- *
- * 已在池里的账号用 adopt:false 原地回写，不走 addAccount 的收编路径：
- * 后者按 mid 去重会替换掉同 mid 的另一条，而重探不该有能力删掉池里其他条目。
- * id 保持不变，借用源 / 激活号的引用也不会被迁走。
- */
+/** 原地重探池内账号（adopt:false 避免按 mid 去重误删其他条目） */
 export async function probeAccount(id) {
   const targetId = id || borrowAccountId();
   const acc = targetId ? byId(targetId) : null;

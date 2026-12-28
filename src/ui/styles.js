@@ -165,9 +165,9 @@ export function buildStyles(ID) {
 #${ID} .tabs { display: flex; gap: 4px; padding: 0 var(--pad-x) 8px; }
 #${ID} .tabs button {
   flex: 1; border: 1px solid transparent; background: transparent; color: var(--fg);
-  font-size: 12px; font-weight: 500; line-height: 1.2; padding: 6px 4px; border-radius: 9px;
+  font-size: 12px; font-weight: 500; line-height: 1.2; padding: 6px 2px; border-radius: 9px;
   opacity: .65; cursor: pointer; transition: all .15s;
-  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap;
 }
 #${ID} .tabs button:hover { opacity: .92; background: var(--hov); }
 #${ID} .tabs button.on {
@@ -338,6 +338,8 @@ export function buildStyles(ID) {
 #${ID} .export-sec { padding-top: 7px; padding-bottom: 7px; border-top-style: dashed; }
 #${ID} .export-sec details { margin-top: 0; }
 #${ID} .export-body { margin-top: 6px; }
+#${ID} .export-assets { margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--sep); }
+#${ID} .export-assets .lbl { margin-bottom: 5px; }
 #${ID} .sel {
   flex: 1; min-width: 0; height: 28px; padding: 0 8px;
   border-radius: 9px; border: 1px solid var(--sep);

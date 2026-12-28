@@ -1,26 +1,6 @@
-/**
- * Cookie 原文解析 —— 主世界面板、cookie-helper.html、命令行工具共用同一份实现。
- *
- * 为什么要吃「DevTools 原始复制内容」：
- *   在 Chrome 的 Application → Cookies 里 Ctrl+A / Ctrl+C，出来的是 **12 列 TSV**：
- *     Name ⇥ Value ⇥ Domain ⇥ Path ⇥ Expires ⇥ Size ⇥ HTTPOnly ⇥ Secure ⇥ SameSite ⇥ Priority ⇥ PartitionKey
- *   不是「name⇥value」两列。所以只能取前两列 —— 否则 Domain/Path 这些会被
- *   一起拼进值里，保存后必然失效。这是实测踩过的坑。
- *
- * 另外注意：SESSDATA 是 HttpOnly，document.cookie 拿不到，
- * 因此「从 DevTools 面板复制」是唯一可行的取用方式，没有捷径可绕。
- */
+/** Cookie 原文解析（兼容 JSON / DevTools 12 列 TSV / Cookie 字符串）。 */
 
-/**
- * 字段分级 —— 全项目唯一事实源，校验器与面板都读这里。
- *
- * `auto` 那一档是这次改造的结论：设备与反爬字段**不用存**。
- * 实测（`npm run verify:cookie`，逐字段消融）把它们逐个删掉，
- * playurl 响应毫无变化，`SESSDATA` 单独就能拿到 120/4K。
- * 而它们属于**浏览器这台设备**，不属于任何账号 ——
- * 存进池子只会在切号时被当成「旧号残留」删掉，反而破坏设备指纹。
- * 借用时若确实需要，`cookie.js` 会从页面 document.cookie 补齐。
- */
+/** 字段分级（唯一事实源）；auto 为设备/会话字段，不入池存储。 */
 export const TIERS = {
   SESSDATA: { tier: 'required', label: '必需' },
   bili_jct: { tier: 'ogv', label: '番剧必需' },
@@ -44,21 +24,14 @@ const IDENTITY_FIELDS = ['SESSDATA', 'DedeUserID', 'DedeUserID__ckMd5', 'bili_jc
 /** 最小集：只够借用（番剧要 csrf） */
 export const MINIMAL = ['SESSDATA', 'bili_jct', 'bili-jct'];
 
-/**
- * 默认集：借用 + 切号都够用的最小完整集。
- * 比身份字段少的就是那几个设备字段 —— 它们由浏览器自己提供。
- */
+/** 默认集：借用与切号所需的最小身份字段集合 */
 export const ESSENTIAL = IDENTITY_FIELDS;
 
 export function tierOf(name) {
   return TIERS[name] || { tier: 'optional', label: '可选' };
 }
 
-/**
- * 解析任意来源的 Cookie 文本。
- * @param {string} raw
- * @returns {{fields: Object, format: string}}
- */
+/** 解析 Cookie 文本为字段表与识别格式 */
 export function parseCookieText(raw) {
   const text = String(raw || '').trim();
   const fields = {};
@@ -104,15 +77,7 @@ export function parseCookieText(raw) {
     }
   }
 
-  // 3) Cookie 字符串
-  //
-  // 难点：bmg_af_sc={"none":{"on":1},"sgp":{"on":1}} 这类字段的值里本身含 ; 和 "，
-  // 所以不能用「下一个 ;name=」去找边界。实测那种写法会把 DedeUserID 的值
-  // 错误地粘成 "42; sid=XXX"。
-  //
-  // 正确做法：逐字符扫描每个 ';',只有当它后面**紧跟合法 cookie 名 + '='** 时
-  // 才算真分隔符。cookie 名只允许 [A-Za-z0-9_.-]，而 bmg_af_sc 内部必然出现
-  // { " : , 这些字符，所以值内部的 ';' 自然不会命中。
+  // 3) Cookie 字符串：仅当 ';' 后紧跟合法 cookie 名 + '=' 时才视为分隔符，避免误切 JSON 值内部的 ';'
   const segments = [];
   let segStart = 0;
   for (let i = 0; i < text.length; i++) {
@@ -142,14 +107,7 @@ export function parseCookieText(raw) {
   return { fields, format: '无法识别' };
 }
 
-/**
- * 按预设挑字段。
- *
- * 预设从三个减到两个，因为「推荐」与「全部」的区别在实测之后已经没有了：
- * 设备字段对接口毫无影响，切号时也不该写它们。
- *   essential  默认：SESSDATA + 身份字段，借用与切号都够
- *   all        全部保留（包括设备字段）—— 只在担心风控时才需要
- */
+/** 按预设筛选字段（essential / all / min） */
 export function pickFields(fields, preset) {
   const keys = Object.keys(fields);
   if (preset === 'min') return keys.filter((k) => MINIMAL.includes(k));

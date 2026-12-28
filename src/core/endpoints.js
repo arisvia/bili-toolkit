@@ -1,14 +1,8 @@
 /**
- * 端点表 —— 「哪些请求要处理、怎么处理」的唯一事实源。
- *
- * mode:
- *   'proxy' : 用 B 账号 Cookie 重发，响应直接替换页面的响应（**目前唯一实现的模式**）
- *
- * 沙箱侧只有出现在这张表里的 host + method + path 才允许携带 B 的 Cookie。
+ * 端点白名单（唯一事实源）。沙箱侧独立复检 host + method + path，仅允许代理模式携带借用 Cookie。
  */
 
 export const ENDPOINTS = [
-  // ---------- 普通视频 ----------
   {
     id: 'video-playurl',
     host: 'api.bilibili.com',
@@ -16,7 +10,7 @@ export const ENDPOINTS = [
     path: '/x/player/wbi/playurl',
     mode: 'proxy',
     kind: 'video',
-    wbi: 'required' // 必须带 w_rid，参数改写后需要重签
+    wbi: 'required'
   },
   {
     id: 'video-playurl-legacy',
@@ -64,11 +58,6 @@ export const ENDPOINTS = [
     kind: 'video',
     wbi: 'if-present'
   },
-
-  // ---------- 番剧 / OGV ----------
-  // 新版 Next.js 番剧页（nanoPlayer 4.10.x）用 GET 取 playview；旧版/部分入口仍用 POST。
-  // 同一个 path 两种方法都必须登记，否则新版页面的首屏取流会绕过代理，表现就是
-  // 「普通视频能接管，番剧/电影接管不到」。
   {
     id: 'ogv-playview-get',
     host: 'api.bilibili.com',
@@ -85,7 +74,7 @@ export const ENDPOINTS = [
     path: '/ogv/player/playview',
     mode: 'proxy',
     kind: 'ogv',
-    csrf: true, // csrf 必须替换为 B 的 bili_jct
+    csrf: true,
     wbi: 'if-present'
   },
   {
@@ -98,8 +87,6 @@ export const ENDPOINTS = [
     csrf: true,
     wbi: 'if-present'
   },
-
-  // ---------- 直播 ----------
   {
     id: 'live-playinfo',
     host: 'api.live.bilibili.com',
@@ -118,19 +105,7 @@ export const ENDPOINTS = [
   }
 ];
 
-/**
- * 本地伪装 / 本地补写（不离开页面、不带 B 的 Cookie）。
- *
- * 为什么 `/x/player/wbi/v2` 放在这里而不是走代理：
- *   实测（tools/online-check.mjs）该接口的响应里**根本没有** accept_quality / accept_description，
- *   画质清单（accept_quality / support_formats）是在 playurl 响应里的，而那一份我们已经整体换成了 B 的。
- *   所以这里只需要把 vip 形状的字段改掉，避免播放器仅凭本地状态就隐藏高画质入口或弹付费墙。
- *
- *   如果将来出现「画质菜单仍然缺失」的情况，**先实测 playurl 响应里到底缺什么字段**
- *   （node tools/cdn-domains.mjs 旁边那套 request 打点最省事），再决定是本地补字段，
- *   还是真的需要双发合并。注意：merge 模式**目前没有实现**，
- *   光改这里没用，得同时在 proxy.js 里写出合并逻辑并放开 build.mjs 的校验。
- */
+/** 仅本地改写 VIP/区域展示字段，不携带借用 Cookie */
 export const LOCAL_PATCH_PATHS = [
   { host: 'api.bilibili.com', path: '/x/player/wbi/v2' },
   { host: 'api.bilibili.com', path: '/x/player/v2' },

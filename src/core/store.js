@@ -1,22 +1,9 @@
 /**
- * GM_* 存储的薄封装。
- *
- * 键的形状分两代：
- *   · 扁平键（b.enabled / b.quality …）—— 互相独立的开关与档位，一直没变。
- *   · `b.accounts` 这一个嵌套键 —— 多账号池的全部数据都在里面。
- *
- * 为什么账号数据要收进单个嵌套键，而不是给每个账号一个扁平键：
- * 账号 id 是 Cookie 指纹，会随账号增删而变化，用它拼 GM 键名就等于把存储层
- * 和业务模型焊死，而且删除时容易漏掉残留键。收在一个键里，删除就是替换整个对象，
- * 不存在漏网之鱼。
- *
- * 旧版单账号数据（b.cookie / b.lastAccount）**继续镜像写回**，不是删掉 ——
- * 这样降级回旧版本脚本时设置不会凭空消失。读的时候优先以池子为准。
+ * GM_* 存储封装：扁平设置键 + 单个嵌套账号池键 `b.accounts`（旧版单账号键仅作迁移与镜像）。
  */
-import { DEFAULTS } from '../config.js';
+import { DEFAULTS, PLAYER_LAYOUTS, AUTO_NEXT_MODES, FEED_MODES } from '../config.js';
 
 const KEYS = {
-  // 扁平：设置项
   enabled: 'b.enabled',
   borrowScope: 'b.borrowScope',
   patchUi: 'b.patchUi',
@@ -30,15 +17,25 @@ const KEYS = {
   audioPref: 'b.audioPref',
   cdnMode: 'b.cdnMode',
   preferCdn: 'b.preferCdn',
+  cleanUrl: 'b.cleanUrl',
+  cleanVideo: 'b.cleanVideo',
+  cleanLive: 'b.cleanLive',
+  playerLayout: 'b.playerLayout',
+  rememberSpeed: 'b.rememberSpeed',
+  savedSpeed: 'b.savedSpeed',
+  playerHotkeys: 'b.playerHotkeys',
+  noMiniPlayer: 'b.noMiniPlayer',
+  skipCharge: 'b.skipCharge',
+  autoNext: 'b.autoNext',
+  showIpLocation: 'b.showIpLocation',
+  feedMode: 'b.feedMode',
   cacheTtlMs: 'b.cacheTtlMs',
   debug: 'b.debug',
   strategy: 'b.strategy',
-  mixinKey: 'b.mixinKey', // {mixinKey, date}
-  // 嵌套：账号池（形状见 core/accounts.js）
+  mixinKey: 'b.mixinKey',
   pool: 'b.accounts',
-  // 旧版单账号键，仅用于迁移与镜像
   legacyCookie: 'b.cookie',
-  legacyAccount: 'b.lastAccount' // {mid, uname, vipStatus, vipType, at}
+  legacyAccount: 'b.lastAccount'
 };
 
 function read(key, fallback) {
@@ -63,6 +60,22 @@ function readBool(key, fallback) {
   return v !== false && v !== 0 && v !== 'false';
 }
 
+/** 仅影响增强模块的同步键集合（变更时无需清空 playurl 缓存） */
+export const FEATURE_SYNC_KEYS = [
+  KEYS.cleanUrl,
+  KEYS.cleanVideo,
+  KEYS.cleanLive,
+  KEYS.playerLayout,
+  KEYS.rememberSpeed,
+  KEYS.savedSpeed,
+  KEYS.playerHotkeys,
+  KEYS.noMiniPlayer,
+  KEYS.skipCharge,
+  KEYS.autoNext,
+  KEYS.showIpLocation,
+  KEYS.feedMode
+];
+
 /** 跨标签页同步需要监听的存储键集合 */
 export const SYNC_KEYS = [
   KEYS.enabled,
@@ -78,6 +91,7 @@ export const SYNC_KEYS = [
   KEYS.audioPref,
   KEYS.cdnMode,
   KEYS.preferCdn,
+  ...FEATURE_SYNC_KEYS,
   KEYS.pool
 ];
 
@@ -130,20 +144,73 @@ export const store = {
   isPreferCdn: () => store.getCdnMode() !== 'off',
   setPreferCdn: (v) => store.setCdnMode(v ? 'auto' : 'off'),
 
-  // TTL 是常量，不是设置项。这里原本有 setCacheTtl() 但没人调用 ——
-  // 界面上没有这个控件，写进存储的值永远等于 DEFAULTS.cacheTtlMs，
-  // 看起来「可调」其实调不了。要开放的话得先加界面。
+  /* --- 增强功能（全部默认关闭） --- */
+  isCleanUrl: () => readBool(KEYS.cleanUrl, DEFAULTS.cleanUrl),
+  setCleanUrl: (v) => write(KEYS.cleanUrl, !!v),
+
+  isCleanVideo: () => readBool(KEYS.cleanVideo, DEFAULTS.cleanVideo),
+  setCleanVideo: (v) => write(KEYS.cleanVideo, !!v),
+
+  isCleanLive: () => readBool(KEYS.cleanLive, DEFAULTS.cleanLive),
+  setCleanLive: (v) => write(KEYS.cleanLive, !!v),
+
+  getPlayerLayout: () => {
+    const v = String(read(KEYS.playerLayout, DEFAULTS.playerLayout) || 'off');
+    return PLAYER_LAYOUTS.includes(v) ? v : 'off';
+  },
+  setPlayerLayout: (v) => {
+    const next = String(v || 'off');
+    write(KEYS.playerLayout, PLAYER_LAYOUTS.includes(next) ? next : 'off');
+  },
+
+  isRememberSpeed: () => readBool(KEYS.rememberSpeed, DEFAULTS.rememberSpeed),
+  setRememberSpeed: (v) => write(KEYS.rememberSpeed, !!v),
+
+  getSavedSpeed: () => {
+    const n = Number(read(KEYS.savedSpeed, DEFAULTS.savedSpeed));
+    return Number.isFinite(n) && n >= 0.25 && n <= 4 ? n : 1;
+  },
+  setSavedSpeed: (v) => {
+    const n = Number(v);
+    const clamped = Number.isFinite(n) ? Math.min(4, Math.max(0.25, Math.round(n * 100) / 100)) : 1;
+    write(KEYS.savedSpeed, clamped);
+  },
+
+  isPlayerHotkeys: () => readBool(KEYS.playerHotkeys, DEFAULTS.playerHotkeys),
+  setPlayerHotkeys: (v) => write(KEYS.playerHotkeys, !!v),
+
+  isNoMiniPlayer: () => readBool(KEYS.noMiniPlayer, DEFAULTS.noMiniPlayer),
+  setNoMiniPlayer: (v) => write(KEYS.noMiniPlayer, !!v),
+
+  isSkipCharge: () => readBool(KEYS.skipCharge, DEFAULTS.skipCharge),
+  setSkipCharge: (v) => write(KEYS.skipCharge, !!v),
+
+  getAutoNext: () => {
+    const v = String(read(KEYS.autoNext, DEFAULTS.autoNext) || 'default');
+    return AUTO_NEXT_MODES.includes(v) ? v : 'default';
+  },
+  setAutoNext: (v) => {
+    const next = String(v || 'default');
+    write(KEYS.autoNext, AUTO_NEXT_MODES.includes(next) ? next : 'default');
+  },
+
+  isShowIpLocation: () => readBool(KEYS.showIpLocation, DEFAULTS.showIpLocation),
+  setShowIpLocation: (v) => write(KEYS.showIpLocation, !!v),
+
+  getFeedMode: () => {
+    const v = String(read(KEYS.feedMode, DEFAULTS.feedMode) || 'off');
+    return FEED_MODES.includes(v) ? v : 'off';
+  },
+  setFeedMode: (v) => {
+    const next = String(v || 'off');
+    write(KEYS.feedMode, FEED_MODES.includes(next) ? next : 'off');
+  },
+
   getCacheTtl: () => Number(read(KEYS.cacheTtlMs, DEFAULTS.cacheTtlMs)) || DEFAULTS.cacheTtlMs,
 
   isDebug: () => read(KEYS.debug, DEFAULTS.debug) === true,
   setDebug: (v) => write(KEYS.debug, !!v),
 
-  /**
-   * Cookie 发送策略。
-   *
-   * 这是**管理器能力**（当前的脚本管理器能不能按要求发 Cookie），与账号无关，
-   * 所以全池共用一个值，不随账号切换而变。
-   */
   getStrategy: () => {
     const v = Number(read(KEYS.strategy, DEFAULTS.strategy));
     return Number.isFinite(v) ? v : DEFAULTS.strategy;
@@ -153,22 +220,14 @@ export const store = {
   getMixinKey: () => read(KEYS.mixinKey, null),
   setMixinKey: (v) => write(KEYS.mixinKey, v),
 
-  /* --- 账号池 --- */
   getPool: () => read(KEYS.pool, null),
   setPool: (v) => write(KEYS.pool, v),
 
-  /* --- 旧版单账号键（迁移 + 镜像） --- */
   getLegacyCookie: () => String(read(KEYS.legacyCookie, '') || ''),
   setLegacyCookie: (v) => write(KEYS.legacyCookie, String(v || '')),
   getLegacyAccount: () => read(KEYS.legacyAccount, null),
   setLegacyAccount: (v) => write(KEYS.legacyAccount, v),
 
-  /**
-   * 监听其他标签页对 GM 存储的修改（不支持 GM_addValueChangeListener 时安全降级为空操作）。
-   * @param {string[]} keys
-   * @param {(key:string, oldVal:any, newVal:any, remote:boolean) => void} handler
-   * @returns {() => void} 取消监听函数
-   */
   onChange(keys, handler) {
     if (typeof GM_addValueChangeListener !== 'function') return () => {};
     const ids = [];

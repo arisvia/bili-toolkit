@@ -9,7 +9,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
 import { VERSION, NAME, NS, DESCRIPTION, AUTHOR, LICENSE, HOMEPAGE, ISSUES, ICON } from './src/meta.js';
 import { ENDPOINTS, LOCAL_PATCH_PATHS } from './src/core/endpoints.js';
@@ -128,6 +128,12 @@ const COPY_FILES = [
   'src/ui/dock.js',
   'src/ui/dom.js',
   'src/ui/menu.js',
+  'src/features/index.js',
+  'src/features/url-clean.js',
+  'src/features/clean-css.js',
+  'src/features/comment-ip.js',
+  'src/features/player-ux.js',
+  'src/features/media-assets.js',
   'src/core/switcher.js',
   'src/index.js'
 ];
@@ -199,7 +205,7 @@ async function buildHookBundle() {
     minify: MINIFY,
     write: false
   });
-  const code = res.outputFiles[0].text.trim();
+  const code = res.outputFiles[0].text.trim().replace(/\/\* @__PURE__ \*\/ /g, '');
   const n = code.split('__BILI_VIP_CFG__').length - 1;
   if (n !== 1) fail(`打包后的主世界钩子中占位符 __BILI_VIP_CFG__ 必须出现且只出现 1 次，实际 ${n} 次`);
   return code;
@@ -214,6 +220,51 @@ const hookSourcePlugin = {
         contents: `export default ${MINIFY ? JSON.stringify(code) : toTemplateLiteral(code)};`,
         loader: 'js'
       };
+    });
+  }
+};
+
+// 仅压缩非可执行 CSS（源码 src/ui/styles.js 保持可读）
+const minifyStylesPlugin = {
+  name: 'bili-minify-styles',
+  setup(build) {
+    build.onLoad({ filter: /ui[\\/]styles\.js$/ }, async (args) => {
+      const mod = await import(`${pathToFileURL(args.path).href}?t=${Date.now()}`);
+      const rawCss = mod.buildStyles('__BILI_PID__');
+      const minCss = (await esbuild.transform(rawCss, { loader: 'css', minify: true })).code.trim();
+      if (minCss.includes('@@')) fail('压缩后的 CSS 意外包含占位符 @@');
+      const tpl = minCss.replaceAll('__BILI_PID__', '@@');
+      return {
+        contents: [
+          `const PANEL_CSS = ${JSON.stringify(tpl)};`,
+          'export function buildStyles(id) {',
+          "  return PANEL_CSS.replaceAll('@@', id);",
+          '}',
+          'export function ensureStyle(id) {',
+          "  if (document.getElementById(id + '-css')) return;",
+          "  const st = document.createElement('style');",
+          "  st.id = id + '-css';",
+          '  st.textContent = buildStyles(id);',
+          '  (document.head || document.documentElement).appendChild(st);',
+          '}'
+        ].join('\n'),
+        loader: 'js'
+      };
+    });
+  }
+};
+
+// 仅移除第三方 uqr 库的内部注释，保留 100% 可读未压缩 JS
+const stripUqrCommentsPlugin = {
+  name: 'bili-strip-uqr-comments',
+  setup(build) {
+    build.onLoad({ filter: /node_modules[\\/]uqr[\\/].*\.mjs$/ }, (args) => {
+      const src = fs.readFileSync(args.path, 'utf8');
+      const cleaned = src
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^[ \t]*\/\/[^\n]*\n?/gm, '')
+        .replace(/\n{3,}/g, '\n\n');
+      return { contents: cleaned, loader: 'js' };
     });
   }
 };
@@ -234,7 +285,7 @@ function buildOptions() {
     minify: MINIFY,
     sourcemap: false,
     write: !CHECK_ONLY,
-    plugins: [hookSourcePlugin],
+    plugins: [hookSourcePlugin, minifyStylesPlugin, stripUqrCommentsPlugin],
     define: { 'process.env.NODE_ENV': JSON.stringify(DEV ? 'development' : 'production') },
     banner: { js: meta }
   };
@@ -257,7 +308,9 @@ if (WATCH) {
   console.log(`\x1b[36m▸ 监听构建中… http://${host}:${port}/bili-toolkit.user.js\x1b[0m`);
 } else {
   const t = Date.now();
-  const result = await esbuild.build(buildOptions());
+  const result = await esbuild.build({ ...buildOptions(), write: false });
+  const text = result.outputFiles[0].text.replace(/\/\* @__PURE__ \*\/ /g, '');
+  fs.writeFileSync(OUTFILE, text, 'utf8');
   const bytes = result.warnings.length ? '' : fs.statSync(OUTFILE).size;
   console.log(`\x1b[32m✔ 构建完成\x1b[0m dist/bili-toolkit.user.js  ${bytes} bytes  ${Date.now() - t}ms`);
   for (const w of result.warnings) console.warn(`  \x1b[33m! ${w.text}\x1b[0m`);

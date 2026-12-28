@@ -1,12 +1,4 @@
-/**
- * 扫码快速添加入池 —— 调用 B 站官方 Passport 扫码登录接口。
- *
- * 流程：
- *  1. fetchQrCode() -> 获取 qrcode_key 与扫码 URL，渲染为 SVG 矢量图；
- *  2. pollQrCode(key) -> 轮询扫码状态（未扫码 / 已扫码待确认 / 已失效 / 成功）；
- *  3. 扫码成功时提取完整 Cookie（SESSDATA / bili_jct / DedeUserID 等）；
- *  4. 交由 switcher 添加入池并同步切换浏览器登录态。
- */
+/** B 站官方 Passport 扫码登录（fetchQrCode -> pollQrCode -> extractCookies）。 */
 import { renderSVG } from 'uqr';
 import { IDENTITY_COOKIE_KEYS } from '../config.js';
 import { httpRequest, parseJsonSafe } from './transport.js';
@@ -94,13 +86,7 @@ function loadRiskSdk(pageWindow) {
   return sdkLoadPromise;
 }
 
-/**
- * 读取页面环境里的风控 token（b_ret）。
- *
- * 2025 版 passport 扫码流程由 bili-sc-sdk 生成 b_ret 并随 poll 一起提交；
- * 缺少它时服务端会在手机确认后把 qrcode_key 判成 86038（已失效）。
- * 优先复用页面已加载的 SDK；仅缓存成功获取的短有效期令牌，失败可自动重试。
- */
+/** 获取风控 token（b_ret），缺失会导致手机确认后报 86038 */
 async function getQrRiskToken() {
   if (cachedRiskToken && Date.now() - cachedRiskTokenAt < QR_TOKEN_TTL_MS) {
     return cachedRiskToken;
@@ -130,10 +116,7 @@ function qrQuery(params) {
   return q.toString();
 }
 
-/**
- * 获取新二维码及其 SVG 矢量图。
- * @returns {Promise<{ok:boolean, qrcodeKey?:string, url?:string, svg?:string, error?:string}>}
- */
+/** 获取新二维码及其 SVG 矢量图 */
 export async function fetchQrCode() {
   try {
     const res = await httpRequest({
@@ -203,11 +186,7 @@ export function extractCookies(urlStr, headersRaw) {
   return sanitizeCookie(parts.join('; '));
 }
 
-/**
- * 轮询二维码状态。
- * @param {string} qrcodeKey
- * @returns {Promise<{ok:boolean, state:'waiting'|'scanned'|'expired'|'confirmed'|'error', message:string, cookie?:string}>}
- */
+/** 轮询二维码扫码状态 */
 export async function pollQrCode(qrcodeKey) {
   if (!qrcodeKey) return { ok: false, state: 'error', message: '缺少二维码凭据' };
 

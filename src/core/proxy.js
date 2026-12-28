@@ -1,11 +1,4 @@
-/**
- * 代理编排层 —— 把「页面的播放请求」变成「用 B 账号发出的、参数已抬高并重新签名的请求」。
- *
- * 流水线：
- *   校验白名单 → 查缓存 → 抬高画质参数 → 注入 csrf → 重签 wbi → 用 B 的 Cookie 发送
- *   → 失败时降级重试（换发送方式 / 退回原始参数）→ 仍然失败则交还原页面（走 A）
- *   → 打会员补丁 → 写缓存 → 返回
- */
+/** 代理编排层：白名单校验 → 缓存 → 抬高画质/注入 csrf/重签 wbi → 借用发包 → 降级与补丁。 */
 import { QUALITY_PRESETS, LIVE_QN_PRESETS, STRATEGIES, DEFAULTS } from '../config.js';
 import { store } from './store.js';
 import { resolveEndpoint } from './endpoints.js';
@@ -303,13 +296,7 @@ function stripCsrf(body) {
     .replace(/^&/, '');
 }
 
-/**
- * 准备最终的请求：抬高参数 + 注入 csrf + 重签 wbi。
- * @returns {{url:string, body:string, originalUrl:string, originalBody:string, upgraded:boolean, signed:boolean, note?:string}}
- *
- * `originalBody` 是**没有注入 B 的 csrf** 的 body，专门给「参数被拒后退回原始参数重试」用。
- * 拿不到时为空串（GET 请求）。`originalUrl` 同理（borrow 源没有 csrf 时已删掉页面那个）。
- */
+/** 准备最终请求（抬高参数 + 注入/剥离 csrf + 重签 wbi）；original* 用于参数被拒重试 */
 async function prepare(ep, method, rawUrl, rawBody, sameAsBrowser = false) {
   const url = new URL(rawUrl);
   applyQuality(ep, url);
@@ -465,18 +452,7 @@ async function sendWithB(method, url, headers, body, deadline, sameAsBrowser = f
 /* ------------------------------------------------------------------ *
  * mode: proxy
  * ------------------------------------------------------------------ */
-/**
- * 归一化缓存键：只保留决定响应内容的业务主键与当前代理配置，
- * 屏蔽 gaia_source / session / w_rid / wts / is_qn_trial 等动态参数，
- * 让 prefetch 预热能被播放器的真实请求命中。
- *
- * 约束（改动前先读，违反任何一条都会静默坏掉）：
- *   · 键必须带端点 id。4 个番剧端点共享 `ep=<id>`，而响应形状不同
- *     （`data.playurl` vs `result.video_info`），coalesce 会把一个的响应喂给另一个。
- *   · drm_tech_type 必须进键。DRM 变体的 baseUrl 可能是另一套地址，不能互换。
- *   · 番剧按 ep_id 成键、**不带 cid**（播放器请求就不带 cid，带上反而撞不上）。
- *   · season_id 不用：它标识整季，同季不同集会得到同一个键 → 跨集串流。
- */
+/** 归一化缓存键：必须含端点 id、drm_tech_type、scope 与代理配置；番剧按 ep_id 不带 cid/season_id */
 export function cacheKey(ep, url, body) {
   let identity = '';
   try {
@@ -546,14 +522,7 @@ function isContentRestrictionByMessage(message) {
   return CONTENT_RESTRICTION_RE.test(String(message || ''));
 }
 
-/**
- * 用 nav 复核借用源账号是否还健康。判据必须保守 —— 标失效不可自愈，
- * 而复核本身可能因与账号健康无关的原因失败。**只有**这两种情况允许标失效：
- * nav 明确说该账号没登录，或确认是该账号且会员掉了。
- * 其余（网络失败 / 非成功信封 / 返回的 mid 不是该账号）一律不判死。
- *
- * @returns {Promise<{alive:boolean, vip:boolean, reason:string}>}
- */
+/** 经 nav 复核借用源是否真的失效（保守策略：仅未登录或确认会员过期才判死） */
 async function verifyBorrowAccount(accountId, deadline) {
   try {
     const remaining = deadline ? deadline - Date.now() : 4000;
@@ -634,11 +603,7 @@ export function matchesBorrowScope(ep, scope = store.getBorrowScope()) {
   return true;
 }
 
-/**
- * 识别 B 站匿名/未登录态返回的 UGC playurl 指纹（findings §3）：
- * `dash.video` 最高只有 32（480P），但 `quality` 仍虚报 >= 64 且 `support_formats` 仍列出 1080P+。
- * 仅对普通视频（排除 pgc-/pugv- 试看）且参数已抬高时启用，避免误伤番剧/课程试看流。
- */
+/** 识别普通视频匿名/未登录态返回的 480P 降级指纹（排除 pgc-/pugv- 试看） */
 export function isAnonymousPlayurlResponse(ep, prep, summary) {
   if (!ep || ep.kind !== 'video') return false;
   const id = String(ep.id || '');
@@ -710,10 +675,7 @@ export async function handleProxy(ep, msg) {
         // -403 可能是跨零点 wbi 密钥轮换导致，立即失效缓存密钥以便下次请求拉新
         if (json.code === -403 && prep.signed) invalidateMixinKey();
         log.warn(`${ep.id} 参数被拒（code=${json.code}），退回原始参数重试`);
-        // 必须连 body 一起退回：POST 端点（/ogv/player/playview、/ogv/player/playurl）是 csrf:true，
-        // prepare() 已把 B 的 bili_jct 写进 prep.body。这里若还用 msg.body，
-        // 等于把 A 的 csrf 配 B 的 SESSDATA 发出去 —— 服务端必然再拒一次，
-        // 重试对最需要它的番剧端点反而永远失败。
+        // 连 body 一并退回 originalBody，避免 POST 端点误带浏览器原 csrf
         res = await sendWithB(
           method,
           prep.originalUrl,

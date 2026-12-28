@@ -1,13 +1,16 @@
-/**
- * 液态玻璃悬浮面板 —— 全脚本唯一的配置入口。
- *
- * 设计要点：
- *   · 3-Tab 分区（播放 / 账号 / 设置），常用播放控制一屏收口，低频项不干扰主视线。
- *   · 顶部标题栏内置总开关药丸，任意 Tab 均可一键启停。
- *   · 「添加账号」空池自动展开、有号默认收起，最大化账号卡片可视空间。
- *   · 自适应明暗：跟随页面的 prefers-color-scheme，全要素达到 WCAG AA 对比度。
- */
-import { NS, QUALITY_PRESETS, LIVE_QN_PRESETS, BORROW_SCOPES, AUDIO_PREFS, CDN_MODES } from '../config.js';
+/** 液态玻璃悬浮面板（4-Tab：播放 / 账号 / 增强 / 设置），自适应明暗主题。 */
+import {
+  NS,
+  QUALITY_PRESETS,
+  LIVE_QN_PRESETS,
+  BORROW_SCOPES,
+  PLAYER_LAYOUTS,
+  AUTO_NEXT_MODES,
+  FEED_MODES,
+  AUDIO_PREFS,
+  CDN_MODES
+} from '../config.js';
+import { syncFeatures, refreshHomeFeed } from '../features/index.js';
 import { NAME, VERSION } from '../meta.js';
 import { store } from '../core/store.js';
 import { parseCookieText, pickFields, joinCookie, sortFields, tierOf } from '../core/cookie-parse.js';
@@ -179,7 +182,7 @@ function buildPanel(panel) {
   const tabsBar = el('div', 'tabs');
   const tabBtns = {};
   const poolBadge = el('span', 'tab-badge', String(overview().rows.length));
-  for (const key of ['play', 'pool', 'settings']) {
+  for (const key of ['play', 'pool', 'enhance', 'settings']) {
     const b = el('button', key === activeTab ? 'on' : '');
     b.type = 'button';
     b.appendChild(el('span', '', TEXT.tabs[key]));
@@ -194,6 +197,7 @@ function buildPanel(panel) {
   const panes = {
     play: el('div', 'tab-pane'),
     pool: el('div', 'tab-pane'),
+    enhance: el('div', 'tab-pane'),
     settings: el('div', 'tab-pane')
   };
 
@@ -209,9 +213,7 @@ function buildPanel(panel) {
   }
   switchTabFn = switchTab;
 
-  /* ================================================================ *
-   * TAB 1：播放（当前流 + 折叠导出 + 取流策略）
-   * ================================================================ */
+  /* TAB 1：播放 */
   const playSec = section();
   const reloadBanner = el('div', 'banner');
   reloadBanner.style.display = 'none';
@@ -305,9 +307,7 @@ function buildPanel(panel) {
   strat.appendChild(row(TEXT.quality.live, liveSeg));
   panes.play.appendChild(strat);
 
-  /* ================================================================ *
-   * TAB 2：账号（按需折叠添加框 + 账号池卡片 + 折叠加密备份）
-   * ================================================================ */
+  /* TAB 2：账号 */
   const poolSec = section();
   const poolHead = el('div', 'lbl-row');
   poolHead.appendChild(el('div', 'lbl', TEXT.pool.title));
@@ -501,9 +501,114 @@ function buildPanel(panel) {
   bakSec.appendChild(bakDet);
   panes.pool.appendChild(bakSec);
 
-  /* ================================================================ *
-   * TAB 3：设置（2×2 行为开关 + 区域形态 + 4×4 运行诊断 + 使用说明）
-   * ================================================================ */
+  /* TAB 3：增强 */
+  const enhChip = (label, initial, setter, tip) =>
+    makeChip(
+      label,
+      initial,
+      (v) => {
+        setter(v);
+        syncFeatures();
+      },
+      tip
+    );
+
+  const enhPlayerSec = section(TEXT.enhance.playerTitle);
+  const layoutSeg = segmented(
+    PLAYER_LAYOUTS.map((k) => ({ value: k, label: TEXT.enhance.layouts[k] })),
+    store.getPlayerLayout(),
+    (v) => {
+      store.setPlayerLayout(v);
+      syncFeatures();
+    }
+  );
+  enhPlayerSec.appendChild(row(TEXT.enhance.layoutLabel, layoutSeg, TEXT.enhance.layoutTip));
+
+  const autoNextSeg = segmented(
+    AUTO_NEXT_MODES.map((k) => ({ value: k, label: TEXT.enhance.autoNextModes[k] })),
+    store.getAutoNext(),
+    (v) => {
+      store.setAutoNext(v);
+      syncFeatures();
+    }
+  );
+  enhPlayerSec.appendChild(row(TEXT.enhance.autoNextLabel, autoNextSeg, TEXT.enhance.autoNextTip));
+
+  const enhPlayerGrid = el('div', 'chip-grid');
+  enhPlayerGrid.style.marginTop = '8px';
+  const rememberSpeedChip = enhChip(
+    TEXT.enhance.rememberSpeed,
+    store.isRememberSpeed(),
+    (v) => store.setRememberSpeed(v),
+    TEXT.enhance.rememberSpeedTip
+  );
+  const hotkeysChip = enhChip(
+    TEXT.enhance.hotkeys,
+    store.isPlayerHotkeys(),
+    (v) => store.setPlayerHotkeys(v),
+    TEXT.enhance.hotkeysTip
+  );
+  const noMiniChip = enhChip(
+    TEXT.enhance.noMini,
+    store.isNoMiniPlayer(),
+    (v) => store.setNoMiniPlayer(v),
+    TEXT.enhance.noMiniTip
+  );
+  const skipChargeChip = enhChip(
+    TEXT.enhance.skipCharge,
+    store.isSkipCharge(),
+    (v) => store.setSkipCharge(v),
+    TEXT.enhance.skipChargeTip
+  );
+  enhPlayerGrid.append(rememberSpeedChip, hotkeysChip, noMiniChip, skipChargeChip);
+  enhPlayerSec.appendChild(enhPlayerGrid);
+  panes.enhance.appendChild(enhPlayerSec);
+
+  const enhCleanSec = section(TEXT.enhance.cleanTitle);
+  const feedSeg = segmented(
+    FEED_MODES.map((k) => ({ value: k, label: TEXT.enhance.feedModes[k] })),
+    store.getFeedMode(),
+    (v) => {
+      store.setFeedMode(v);
+      pushConfig(liveConfig());
+      syncFeatures();
+      setTimeout(() => refreshHomeFeed(), 80);
+    }
+  );
+  enhCleanSec.appendChild(row(TEXT.enhance.feedLabel, feedSeg, TEXT.enhance.feedTip));
+
+  const enhCleanGrid = el('div', 'chip-grid');
+  enhCleanGrid.style.marginTop = '8px';
+  const cleanLiveChip = enhChip(
+    TEXT.enhance.cleanLive,
+    store.isCleanLive(),
+    (v) => store.setCleanLive(v),
+    TEXT.enhance.cleanLiveTip
+  );
+  const cleanVideoChip = enhChip(
+    TEXT.enhance.cleanVideo,
+    store.isCleanVideo(),
+    (v) => store.setCleanVideo(v),
+    TEXT.enhance.cleanVideoTip
+  );
+  const ipChip = enhChip(
+    TEXT.enhance.showIpLocation,
+    store.isShowIpLocation(),
+    (v) => store.setShowIpLocation(v),
+    TEXT.enhance.showIpLocationTip
+  );
+  const cleanUrlChip = enhChip(
+    TEXT.enhance.cleanUrl,
+    store.isCleanUrl(),
+    (v) => store.setCleanUrl(v),
+    TEXT.enhance.cleanUrlTip
+  );
+  enhCleanGrid.append(cleanLiveChip, cleanVideoChip, ipChip, cleanUrlChip);
+  enhCleanSec.appendChild(enhCleanGrid);
+  enhCleanSec.appendChild(el('div', 'hint', TEXT.enhance.hint));
+  panes.enhance.appendChild(enhCleanSec);
+
+  /* TAB 4：设置 */
   const swSec = section(TEXT.switches.title);
   const chipGrid = el('div', 'chip-grid');
   const uiChip = makeChip(TEXT.switches.ui, store.isPatchUi(), (v) => {
@@ -576,6 +681,17 @@ function buildPanel(panel) {
     prefetchChip.update(store.isPrefetch());
     softLogoutChip.update(store.isSoftLogout());
     quickSwitchChip.update(store.isQuickSwitch());
+    layoutSeg.update(store.getPlayerLayout());
+    autoNextSeg.update(store.getAutoNext());
+    rememberSpeedChip.update(store.isRememberSpeed());
+    hotkeysChip.update(store.isPlayerHotkeys());
+    noMiniChip.update(store.isNoMiniPlayer());
+    skipChargeChip.update(store.isSkipCharge());
+    cleanLiveChip.update(store.isCleanLive());
+    cleanVideoChip.update(store.isCleanVideo());
+    ipChip.update(store.isShowIpLocation());
+    feedSeg.update(store.getFeedMode());
+    cleanUrlChip.update(store.isCleanUrl());
     syncDebugBtn();
   };
   debugBtn.addEventListener('click', () => {
@@ -638,7 +754,7 @@ function buildPanel(panel) {
   usageSec.appendChild(details(TEXT.usage.title, TEXT.usage.body));
   panes.settings.appendChild(usageSec);
 
-  panel.append(panes.play, panes.pool, panes.settings);
+  panel.append(panes.play, panes.pool, panes.enhance, panes.settings);
 
   /* ---------------- 账号池逻辑与交互 ---------------- */
   const say = (text, color) => {
@@ -1524,11 +1640,7 @@ export function mountPanel() {
     dock.renderDot();
     return true;
   }
-  /*
-   * @run-at document-start 时 body / head / documentElement 可能都还不存在
-   * （实测三者同时为 null），appendChild 必然抛 TypeError 并打断 boot() 后半段。
-   * 所以拿不到挂载点就返回 false，由调用方等 DOM 就绪后重试。
-   */
+  // document-start 时挂载点可能尚不存在，返回 false 交给调用方重试
   const host = document.body || document.documentElement;
   if (!host) return false;
   ensureStyle(ID);
@@ -1630,10 +1742,7 @@ export function openPanel() {
 
 /** 外部（如代理完成或跨标签页同步）要求刷新徽标与面板时调用 */
 export function refreshPanel() {
-  /*
-   * root 可能被页面摘掉（SPA 重渲染）：此时 renderDot 会静默 no-op，
-   * 悬浮窗在会话剩余时间完全消失。globalListenersBound 保证重挂不叠加监听。
-   */
+  // root 可能被 SPA 摘掉，globalListenersBound 确保重挂不叠加监听
   if ((!root || !root.isConnected) && !mountPanel()) return;
   dock.renderDot();
   if (syncHeaderPower) syncHeaderPower();

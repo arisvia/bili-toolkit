@@ -1,23 +1,6 @@
 /**
- * 浏览器 Cookie 改写 —— 把账号池里的某个账号真正设为浏览器登录态。
- *
- * 为什么需要这个模块：用户脚本不能读 document.cookie 里的 SESSDATA（HttpOnly），
- * 但**能写** —— GM_setCookie / GM.cookie.set 是管理器的特权能力。
- * 于是「一键切换登录态」成立：把目标账号的身份字段写进浏览器，刷新后浏览器就是那个号。
- *
- * 三条硬约束，都来自实测与安全边界，破坏其中任何一条都会出线上故障：
- *
- *   1. **整组换，不换半个。** SESSDATA / bili_jct / sid / DedeUserID 必须同时换成同一个账号的值。
- *      只换 SESSDATA 会得到「B 的登录态 + A 的 csrf」，番剧 OGV 静默失败（code=0 但没有视频）。
- *   2. **删除也要删。** 旧账号独有的字段必须显式删除，否则会残留在浏览器里继续生效。
- *   3. **HttpOnly 属性要跟着走，但 bili_jct 必须可读。** SESSDATA 优先写成 HttpOnly；
- *      但部分管理器（实测 Violentmonkey 2.50.0 未开「允许访问 HttpOnly Cookie」时）
- *      会**静默丢弃**带 `httpOnly: true` 的写入，接口却回报成功。此时必须退回非 HttpOnly
- *      写入，否则切号只换了 bili_jct/DedeUserID，SESSDATA 还是旧号，刷新后整组被服务端重置。
- *      bili_jct 写成 HttpOnly 会让前端拿不到 csrf，投币 / 点赞 / 评论一律 -111。
- *
- * 能力探测：不同管理器提供的 API 名字不一样（GM.cookie.* 优先，退回 GM_setCookie）。
- * 两者都没有时如实报告不可用 —— 不能假装成功，也不能拿别的方式糊弄过去。
+ * 浏览器 Cookie 改写：整组切换身份字段并清理残留；仅 SESSDATA 设 HttpOnly（写入失败回退非 HttpOnly），
+ * bili_jct 必须保留给前端读取作 CSRF，否则 POST 全报 -111。
  */
 import { IDENTITY_COOKIE_KEYS, SESSION_CLEAR_COOKIE_KEYS, HTTP_ONLY_COOKIE_KEYS } from '../config.js';
 import { parseCookie } from './cookie.js';
@@ -114,13 +97,7 @@ async function readSessdata() {
   return { supported: true, value: hit ? hit.value : null };
 }
 
-/**
- * 异步读取浏览器当前可见的身份 Cookie（优先 GM.cookie.list，再以 document.cookie 补齐）。
- *
- * 在支持读取 HttpOnly 的管理器（Tampermonkey beta / Violentmonkey / ScriptCat）下，
- * 可拿到包含 SESSDATA 在内的完整身份字段，用于「一键加入池子」与「浏览器 → 池子凭据同步」。
- * 管理器不支持或未授予 HttpOnly 权限时，安全退回 document.cookie，绝不伪造字段。
- */
+/** 读取浏览器可见身份 Cookie（GM.cookie.list 优先，退回 document.cookie） */
 export async function readBrowserIdentityCookies() {
   const fields = {};
   let fromManager = false;
@@ -172,12 +149,7 @@ export async function readBrowserIdentityCookies() {
  * 底层调用（两种 API 形态都归一化成 Promise）
  * ------------------------------------------------------------------ */
 
-/*
- * 关键细节：`GM.cookie.set()` 返回 Promise，同时**也**接受 callback；
- * 但 Violentmonkey 的实现只在 Promise 形态下回调。
- * 所以必须看返回值而不是「我传了 callback 就会有人调」——
- * 只等 callback 会让请求永远悬着，切号界面就一直卡在「正在改写」。
- */
+// 兼容 Promise 与 callback 两种签名（Violentmonkey 仅走 Promise）
 function gmCookieSet(details) {
   const api = getCookieApi();
   if (!api) return Promise.reject(new Error('no-cookie-api'));
@@ -219,11 +191,7 @@ function gmCookieDelete(details) {
   });
 }
 
-/**
- * GM_setCookie 的签名是 (cookieString, details, callback) 或 (cookieString, callback)，
- * 且 details 里没有 domain 时默认当前页域名 —— 必须显式给 .bilibili.com，
- * 否则只会写到当前页（www.bilibili.com）的 host-only Cookie 上，api. 域拿不到。
- */
+/** GM_setCookie 必须显式指定 .bilibili.com，否则只会写成 host-only */
 function gmSetCookie(cookieString, details) {
   return new Promise((resolve, reject) => {
     try {
@@ -281,9 +249,7 @@ export async function applyAccount(cookieString, staleKeys = []) {
   const written = [];
   const errors = [];
 
-  // 计算持久有效期：B 站官方凭证生命周期通常为 180 天。
-  // 若 Cookie 写入时不带 expirationDate / Max-Age，浏览器会默认将其标记为 Session Cookie，
-  // 导致用户关闭浏览器后再打开时会话凭据被浏览器全部清空并变成未登录状态。
+  // 默认 180 天持久有效期，避免写成 Session Cookie 关浏览器丢失
   const nowSec = Math.floor(Date.now() / 1000);
   const DEFAULT_TTL_SEC = 180 * 24 * 3600; // 180 天持久有效期 (秒)
   const exp = nowSec + DEFAULT_TTL_SEC;
@@ -517,15 +483,7 @@ export async function clearBrowserIdentityCookies() {
   return { ok, level, removed, errors, reason: errors.join('；') };
 }
 
-/**
- * 浏览器里当前实际存在哪些身份字段。
- *
- * 两个来源都要看，因为它们覆盖不同情况：
- *   · document.cookie —— 拿不到 HttpOnly，但能证明 DedeUserID / buvid* 在
- *   · GM.cookie.list   —— 非 beta 上也读不到 HttpOnly，但能证明其余字段在
- * 合起来仍可能漏（SESSDATA / bili_jct / sid 在两者里都不可见），
- * 所以这里的结果只是「已知存在」，真正的差集还要并上池内记录的旧账号 Cookie。
- */
+/** 汇总已知存在的身份字段与需清理的会话字段 */
 export function presentIdentityKeys(extraCookie) {
   const names = new Set();
   const add = (cookieText) => {
@@ -559,9 +517,3 @@ export function staleKeysFor(targetCookie, presentKeys) {
   }
   return stale;
 }
-
-// 已删除 listBrowserCookies() 与 browserAccountMid()：
-// 前者走 GM.cookie.list（TM 文档说 HttpOnly 只在 beta 可读），后者拿它的结果去认 mid。
-// 两者都没被调用 —— 「浏览器当前登录的是谁」后来改用 nav 返回的 mid + nickname 判断，
-// 那条路不依赖读不读得到 HttpOnly（见 findings §7、§17），覆盖面更广也更能实测。
-// 保留这段只会让人以为「beta 上自动识别会更准」，其实那条分支从来没跑过。

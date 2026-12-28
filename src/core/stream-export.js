@@ -1,11 +1,4 @@
-/**
- * 当前播放流导出（纯只读、仅驻留内存）：
- *   1. 解析代理已捕获的播放响应（DASH 音视频轨 / 单文件 durl），保留现有 CDN 与编码偏好排序；
- *   2. 仅从当前页面状态（URL / player / __INITIAL_STATE__ / DOM）识别当前分 P，不额外发起请求；
- *   3. 构造复制直链、FFmpeg 合并命令与 Aria2 下载命令，并对文件名与命令行参数做安全转义。
- *
- * 约束：直链 URL 仅保存在内存状态中，绝不写入持久化存储或输出到日志。
- */
+/** 只读内存流导出：DASH/durl 解析、页面分 P 识别与 FFmpeg/Aria2 命令生成（直链不落盘不进日志）。 */
 import { STD_RESOLUTION, QUALITY_NAME, codecName } from './log.js';
 
 const DEFAULT_REFERER = 'https://www.bilibili.com/';

@@ -216,6 +216,12 @@
           '导出流折叠区可展开并列出视频流',
           exportDet.open && exportDet.querySelectorAll('select')[0].options.length === 2
         );
+        const exportTxt = exportDet.textContent;
+        chk(
+          '导出区包含 4 个快捷素材按钮',
+          ['高清封面', '原帧截图', '导出字幕', '干净链接'].every((l) => exportTxt.includes(l)),
+          exportTxt.slice(0, 200)
+        );
 
         // 画质切换（播放页）
         const playSegs = Array.from(p.querySelectorAll('.seg'));
@@ -229,6 +235,60 @@
         chk('头部总开关可停用', window.__GM['b.enabled'] === false);
         powerBtn.click();
         chk('头部总开关可重新启用', window.__GM['b.enabled'] === true);
+
+        // 切到「增强」页验证播放器增强与页面净化开关
+        tabBtn('增强').click();
+        await sleep(80);
+        const enhLabels = [...p.querySelectorAll('.lbl')].map((el) => el.textContent);
+        chk(
+          '增强页包含播放器增强与页面净化分区',
+          enhLabels.includes('播放器增强') && enhLabels.includes('页面与链接净化'),
+          enhLabels
+        );
+        const enhSegs = Array.from(p.querySelectorAll('.seg'));
+        const layoutSeg = enhSegs.find((s) => Array.from(s.children).some((c) => c.textContent === '宽屏'));
+        layoutSeg.querySelectorAll('button')[1].click();
+        chk('默认布局已存为 wide', window.__GM['b.playerLayout'] === 'wide', window.__GM['b.playerLayout']);
+        layoutSeg.querySelectorAll('button')[0].click();
+        chk('默认布局可切回 off', window.__GM['b.playerLayout'] === 'off', window.__GM['b.playerLayout']);
+        const autoNextSeg = enhSegs.find((s) =>
+          Array.from(s.children).some((c) => c.textContent === '仅连播分P')
+        );
+        autoNextSeg.querySelectorAll('button')[1].click();
+        chk('自动连播已存为 list', window.__GM['b.autoNext'] === 'list', window.__GM['b.autoNext']);
+        autoNextSeg.querySelectorAll('button')[2].click();
+        chk('自动连播已存为 off', window.__GM['b.autoNext'] === 'off', window.__GM['b.autoNext']);
+        autoNextSeg.querySelectorAll('button')[0].click();
+        chk('自动连播可切回 default', window.__GM['b.autoNext'] === 'default', window.__GM['b.autoNext']);
+        const feedSeg = enhSegs.find((s) =>
+          Array.from(s.children).some((c) => c.textContent === '匿名去茧房')
+        );
+        feedSeg.querySelectorAll('button')[1].click();
+        chk('首页推荐已切为 anon', window.__GM['b.feedMode'] === 'anon', window.__GM['b.feedMode']);
+        feedSeg.querySelectorAll('button')[0].click();
+        chk('首页推荐可切回 off', window.__GM['b.feedMode'] === 'off', window.__GM['b.feedMode']);
+        const cleanVideoChip = [...p.querySelectorAll('button.chip')].find((b) =>
+          b.textContent.includes('去广告与横幅')
+        );
+        cleanVideoChip.click();
+        chk('去广告与横幅开关可启用', window.__GM['b.cleanVideo'] === true, window.__GM['b.cleanVideo']);
+        cleanVideoChip.click();
+        chk('去广告与横幅开关可关闭', window.__GM['b.cleanVideo'] === false, window.__GM['b.cleanVideo']);
+        const ipChip = [...p.querySelectorAll('button.chip')].find((b) =>
+          b.textContent.includes('评论 IP 属地')
+        );
+        ipChip.click();
+        chk(
+          '评论 IP 属地开关可启用',
+          window.__GM['b.showIpLocation'] === true,
+          window.__GM['b.showIpLocation']
+        );
+        ipChip.click();
+        chk(
+          '评论 IP 属地开关可关闭',
+          window.__GM['b.showIpLocation'] === false,
+          window.__GM['b.showIpLocation']
+        );
 
         // 切到「设置」页验证区域形态与诊断
         tabBtn('设置').click();

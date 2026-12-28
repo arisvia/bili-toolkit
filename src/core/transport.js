@@ -1,26 +1,6 @@
-/**
- * GM_xmlhttpRequest 的 Promise 封装 + Cookie 发送策略。
- *
- * 背景：不同脚本管理器对「指定 Cookie」的支持差异很大。
- *   - Tampermonkey v4.18+ 支持 `cookie` 选项（同时可用 `anonymous` 排除浏览器 Cookie）
- *   - 早期版本只认 `Cookie` 请求头
- *   - 部分管理器两个都丢
- * 所以这里准备多种策略，运行时逐个探测，记住第一个有效的（见 session.js）。
- */
+/** GM_xmlhttpRequest 的 Promise 封装与多策略 Cookie 发送。 */
 import { STRATEGIES } from '../config.js';
 
-/**
- * @param {object} req
- * @param {string} req.method
- * @param {string} req.url
- * @param {object} [req.headers]
- * @param {string} [req.body]
- * @param {number} [req.timeout]
- * @param {string} [req.cookie]      要发送的 Cookie；不传则使用浏览器当前 Cookie（= A）
- * @param {number} [req.strategyIdx] 发送策略下标；不传用 0
- * @param {boolean} [req.anonymous]  是否显式排除浏览器 Cookie
- * @returns {Promise<{ok:boolean,status:number,statusText:string,text:string,headersRaw:string,error?:string}>}
- */
 export function httpRequest(req) {
   const useBrowserCookies = req.cookie === undefined || req.cookie === null || req.cookie === '';
   const s = STRATEGIES[Math.max(0, Number(req.strategyIdx) | 0)] || STRATEGIES[0];

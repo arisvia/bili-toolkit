@@ -1,15 +1,10 @@
-/**
- * 账号操作的编排层 —— 面板与菜单只调这里，不直接碰 store / GM API。
- *
- * 每一类操作都有「必须一起做的事」，散在 UI 里最容易漏：
- *   · 换借用源 → 清播放缓存 + 重签 wbi 密钥 + 通知钩子更新配置
- *   · 切登录态 → 先删旧账号独有字段，再写新账号，最后刷新页面
- *   · 探测身份 → 结果写回池子，同时镜像回旧版键
- * 这层就是把这些不漏。
- */
+/** 账号操作编排层：统一协调存储、代理缓存、签名密钥、钩子配置与 Cookie 切换。 */
 import {
   IDENTITY_COOKIE_KEYS,
   BORROW_SCOPES,
+  PLAYER_LAYOUTS,
+  AUTO_NEXT_MODES,
+  FEED_MODES,
   QUALITY_PRESETS,
   LIVE_QN_PRESETS,
   CODEC_PRESETS,
@@ -155,12 +150,7 @@ function detectCsrfDrift(acc, docMid, docCsrf) {
   return !!storedCsrf && storedCsrf !== docCsrf;
 }
 
-/**
- * 零网络开销的浏览器 → 账号池凭据回刷（用于捕获 B 站 cookie/refresh 自动轮换）。
- *
- * - 管理器可读 HttpOnly SESSDATA 且确有变化时：就地替换池内旧副本，避免两份 token 失步。
- * - 管理器不可读 HttpOnly SESSDATA 时：绝不混拼旧 SESSDATA 与新 bili_jct，仅回报 drifted=true 供界面告警。
- */
+/** 零网络开销的浏览器 → 账号池凭据回刷；不可读 HttpOnly 时仅回报漂移告警 */
 export async function syncBrowserSessionToPool() {
   const docMid = readCookieMid();
   const docCsrf = readCookieCsrf();
@@ -230,10 +220,7 @@ export function invalidateBrowserWho() {
   setKnownBrowserMid('');
 }
 
-/**
- * 统一解析各种粘贴格式（Chrome JSON、DevTools 12 列 TSV、含 JSON 值的 Cookie 字符串、多行键值），
- * 避免快速点保存或菜单剪贴板导入绕过面板防抖解析而失败。
- */
+/** 统一解析 JSON / 12 列 TSV / Cookie 字符串 / 多行键值 */
 function normalizeCookieInput(rawInput) {
   const raw = String(rawInput || '').trim();
   if (!raw) return '';
@@ -245,10 +232,7 @@ function normalizeCookieInput(rawInput) {
   return sanitizeCookie(raw);
 }
 
-/**
- * 启动期同步对齐：按 document.cookie 的 DedeUserID 立刻同步 activeId，
- * 避免 document-start 首屏取流在异步 nav 返回之前沿用过期的 activeId。
- */
+/** 启动期按 document.cookie DedeUserID 同步对齐 activeId */
 export function syncActiveFromCookie() {
   const mid = readCookieMid();
   if (!mid) return { changed: false, borrowChanged: false };
@@ -276,13 +260,7 @@ function afterSwitch() {
  * 加入账号
  * ------------------------------------------------------------------ */
 
-/**
- * 保存一个账号（粘贴的 Cookie），并探测身份。
- * 探测失败也保留 Cookie —— 保留比丢弃好：用户能看到「已保存但验证失败」，
- * 而不是刚粘贴就没了还得重新从 DevTools 复制。
- *
- * @returns {Promise<{ok:boolean, reason:string, account?:object, saved:boolean, isNew:boolean}>}
- */
+/** 保存账号并探测身份（探测失败仍保留 Cookie 便于用户查看或重探） */
 export async function saveAccount(cookieInput, opts = {}) {
   const cookie = normalizeCookieInput(cookieInput);
   if (!cookie) return { ok: false, reason: 'empty', saved: false, isNew: false };
@@ -362,36 +340,13 @@ export async function reprobeAll(onStep) {
 /** 同一页面的自愈只跑一次：SPA 路由切换不重复触发，也不与用户手点的重探叠加 */
 let autoProbePromise = null;
 
-/**
- * 启动时静默重探「需要重探」的账号，让借用链自己恢复，不必手动点。
- *
- * 为什么需要它：失效标记（invalid）**不会自愈**。一旦账号被标失效，
- * hasVip() 立刻变 false，resolveBorrow() 就此跳过它 —— 而全仓没有任何自动重探路径，
- * 只能靠用户手动点「重探」。用户看到的就是「代理突然失效了，要我手动点」。
- *
- * 覆盖三种状态（缺一不可）：
- *   · invalid      —— 被标失效的账号。Cookie 往往只是换了/过期，能探回来就自愈。
- *   · checkedAt=0  —— 从未探过的账号。不探它就永远进不了借用候选（resolveBorrow 的 borrowUnprobed）。
- *   · stale(>24h)  —— 探测结论过期。会员可能已开通或已过期，结论不更新就一直错。
- *
- * 刻意不做的事：
- *   · 不并发：串行 + 250ms 间隔，避免瞬时并发触发风控（与 reprobeAll 一致）。
- *   · 不抛错、不打断播放：任何失败都只记日志，绝不影响当前正在播放的视频。
- *   · 不重试失败的账号：探不回来就保持原状，等下次启动或用户手动处理。
- *
- * @returns {Promise<{probed:number, healed:number, failed:number}>}
- */
+/** 启动期串行静默重探失效 / 未探测 / 过期的账号（绝不阻塞起播） */
 export function autoReprobe() {
   if (autoProbePromise) return autoProbePromise;
 
   const targets = list().filter((a) => a && a.cookie && (a.invalid || needsProbe(a)));
   if (!targets.length) {
-    /*
-     * 空列表**不能锁死闸门**。document-start 时 GM 存储可能只送来旧版 b.cookie
-     * 而 b.accounts 还没到 —— hasCookie() 已为真、list() 却是空的，于是这里记下
-     * 「跑过了」，等 b.accounts 真的到达时就再也不会自愈，而 store.onChange 也不会
-     * 重新触发本函数。返回未缓存的 promise，让下次调用还能再判断一次。
-     */
+    // 空列表不锁死闸门，避免 document-start 时 GM 存储延迟导致后续不再自愈
     return Promise.resolve({ probed: 0, healed: 0, failed: 0 });
   }
 
@@ -399,8 +354,6 @@ export function autoReprobe() {
   autoProbePromise = (async () => {
     let healed = 0;
     let failed = 0;
-    // 借用源在探测**之前**是谁：探测会改 vipStatus / invalid，
-    // 会员过期或失效标记被清都会让 resolveBorrow() 换一个号 —— 而换号必须清缓存。
     const borrowBefore = borrowAccountId();
     for (let i = 0; i < targets.length; i++) {
       const before = targets[i];
@@ -413,7 +366,6 @@ export function autoReprobe() {
         log.warn(TEXT.startup.autoProbeError, (e && e.message) || e);
       }
       if (ok) {
-        // 「自愈」= 探之前不可用、探之后可用（会员回来了 / 失效标记被清）
         const after = byId(before.id);
         if (after && !after.invalid && Number(after.vipStatus) === 1) healed++;
       } else {
@@ -423,27 +375,11 @@ export function autoReprobe() {
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
     }
-    /*
-     * 必须按「借用源真的变了吗」来决定，而不是按 healed/failed 计数。
-     *
-     * 早先只在 healed > 0 || failed > 0 时调 afterSwitch()，漏掉了一类：
-     * 探测**成功**但会员掉了（vipStatus 1→0）—— healed 与 failed 都不加，
-     * 于是 resolveBorrow() 已经悄悄换了借用源，而缓存里还留着旧账号取回来的播放地址，
-     * 最多继续供出去一个 TTL。这正是代际号机制要防的「跨账号复用」，
-     * 但代际号只能拦住**写回**，清缓存没发生就拦不住**读取**。
-     */
+    // 借用源若变动（含探测成功但会员过期）必须清缓存，否则会继续供出旧号流
     const borrowAfter = borrowAccountId();
     if (healed > 0 || failed > 0 || borrowAfter !== borrowBefore) {
       syncLegacyMirror();
-      /*
-       * 这里只清播放缓存 + 推配置，**不**调 invalidateMixinKey()。
-       *
-       * boot() 的顺序是 warmMixin() → healAccounts()：wbi 密钥刚预热好，
-       * 钩子的预热请求也已经填进缓存。若这里走完整的 afterSwitch()，
-       * 探测结束（0.3~5s 后）会把两者一起清掉，首个 playurl 又要重新抢密钥 ——
-       * 抢不到就退回未抬高参数的原始请求，正是 warmMixin 想避免的「首次画质不升级」。
-       * wbi 密钥只跟签名有关，与借用源是谁无关，没必要在这里失效。
-       */
+      // 仅清播放缓存，保留刚预热的 wbi 密钥
       resetCache();
       pushConfig(liveConfig());
       // 密钥被清掉的话立刻补回来，不等下一个请求
@@ -465,10 +401,7 @@ export function resetAutoProbeForTest() {
  * 借用源
  * ------------------------------------------------------------------ */
 
-/**
- * 指定借用来源；传 null 恢复自动挑选。
- * 只影响「用谁的 Cookie 取播放地址」，不碰浏览器登录态 —— 弹幕评论仍归当前号。
- */
+/** 指定借用来源（传 null 恢复自动挑选），不改动浏览器登录态 */
 export function useAsBorrowSource(id) {
   if (id && !byId(id)) return { ok: false, reason: 'notFound' };
   setBorrowId(id || null);
@@ -487,35 +420,19 @@ export function useAutoBorrowSource() {
  * 一键切号（改写浏览器登录态）
  * ------------------------------------------------------------------ */
 
-/**
- * 把浏览器登录态切成指定账号。
- *
- * 流程刻意是「先算差集 → 写 → 删 → 切记录 → 刷新」，理由：
- *   · 差集必须用**切换前**的 Cookie 算。切换后再问「浏览器里有什么」，
- *     拿到的已经是新值，差集恒为空，旧字段就永久残留了。
- *   · 写完必须刷新页面。首屏 SSR 里嵌的是旧身份（__INITIAL_STATE__.user、
- *     __playinfo__），不刷新的话界面上还是旧号，且播放器会先播一次低画质。
- *   · 需要重新探测 wbi 密钥 —— 密钥与账号无关，但保险起见一并作废，
- *     避免切换途中用旧缓存签了名。
- *
- * @returns {Promise<{ok:boolean, reason:string, needReload:boolean, stale:string[], written:string[]}>}
- */
+/** 切换浏览器登录态（先算差集 → 写新 Cookie → 删残留 → 更新记录 → 刷新） */
 export async function switchLoginTo(id) {
   const target = byId(id);
   if (!target) return { ok: false, reason: 'notFound', needReload: false, stale: [], written: [] };
   if (!canWriteCookies()) {
     return { ok: false, reason: 'unsupported', needReload: false, stale: [], written: [] };
   }
-  // 没有 bili_jct 就切号 = 写进一个「能播放、但投币/点赞/评论全 -111」的登录态：
-  // 前端 csrf 只能从 document.cookie 读，池里没存就补不出来（无法从 SESSDATA 推导）。
-  // 宁可拒绝，也不能让人以为切成功了。
-  // 必须排在最前面 —— 下面「已是当前号就重写一遍」的捷径也走 applyAccount，同样会写出坏 csrf。
+  // 缺 bili_jct 会导致切号后互动接口全报 -111，必须最先拦截
   const tgt = parseCookie(target.cookie);
   if (!tgt.bili_jct && !tgt['bili-jct']) {
     return { ok: false, reason: TEXT.notify.noCsrfWrite, needReload: false, stale: [], written: [] };
   }
-  // 关键自愈：如果 target.cookie 缺少 DedeUserID，但 target.mid 已知，
-  // 必须自动补齐 DedeUserID，否则切号后浏览器 document.cookie 里没有 uid，B 站前端认不出人！
+  // 补齐 DedeUserID 避免切换后前端识别不到用户
   let cookieToApply = target.cookie;
   const parsed = parseCookie(cookieToApply);
   if (!parsed.DedeUserID && target.mid) {
@@ -609,12 +526,7 @@ export async function softLogout() {
  * 删除与重命名
  * ------------------------------------------------------------------ */
 
-/**
- * 删除账号。
- *
- * 刻意**不**改浏览器登录态：删掉的只是池子里的记录。如果顺带把浏览器也登出，
- * 用户可能正用着这个号，被一次误点踢下线就无法挽回。要停用请用「切号」。
- */
+/** 仅移除池内记录，不动浏览器登录态 */
 export function forgetAccount(id) {
   const acc = byId(id);
   if (!acc) return { ok: false, reason: 'notFound' };
@@ -676,11 +588,7 @@ function buildOverview(overrideBrowserMid) {
   };
 }
 
-/**
- * 汇总面板需要的全部信息。
- * 放在一处是为了让「界面显示的」与「代理实际用的」必然同源 ——
- * 分别算两次迟早会出现界面说 A、请求发 B 的情况。
- */
+/** 汇总面板只读视图（与代理共用同一套借用决策） */
 export function overview() {
   return buildOverview(undefined);
 }
@@ -748,12 +656,7 @@ function syncBrowserCredsIntoPool(acc, who, bc) {
   return { updated: changed, id: targetId };
 }
 
-/**
- * 异步版：额外识别「浏览器当前登录的是谁」，以及它与池子的关系。
- *
- * 与 overview 分开是因为它要发一次 nav 请求，而 overview 是渲染列表时的同步入口 ——
- * 不能让列表渲染被网络延迟拖住。
- */
+/** 异步汇总浏览器当前登录号与池子的对齐关系 */
 export function overviewAsync() {
   if (overviewAsyncInflight) return overviewAsyncInflight;
   const p = runOverviewAsync().finally(() => {
@@ -786,20 +689,11 @@ async function runOverviewAsync() {
   const o = buildOverview(who.mid);
   const acc = who.mid ? list().find((a) => a.mid && a.mid === who.mid) : null;
 
-  /*
-   * activeId 与浏览器登录态双向对齐。**只在登录的号能在池里命中时**回写。
-   *
-   * 登录的号不在池里时**刻意不清空** activeId：resolveBorrow() 靠它决定借用链，
-   * 清空会让借用源消失并误报「账号池为空」；此时 browserMismatch 已如实告知界面。
-   * 登出同样不动池子记录。
-   */
+  // 仅在登录号命中池内时双向对齐 activeId；池外或登出不清空以免破坏借用链
   if (who.mid && acc) {
     const cookieMidNow = readCookieMid();
     if (cookieMidNow && cookieMidNow !== who.mid) {
-      /*
-       * browserWhoCache / nav 响应已落后于此刻浏览器 Cookie（典型为两标签页切换）。
-       * 绝不回写旧号，并直接用此刻的 cookieMid 组装内部一致的视图。
-       */
+      // 跨标签切号时缓存已过期，绝不回写旧号
       invalidateBrowserWho();
       return overviewAsyncAfterSync({ ...EMPTY_WHO, mid: cookieMidNow }, bc);
     }
@@ -849,14 +743,7 @@ function overviewAsyncAfterSync(who, bc) {
   });
 }
 
-/**
- * 一键把当前登录的号收进池子。
- *
- * 优先走 GM.cookie.list + document.cookie 组合读取；读不到 SESSDATA 时明确
- * 返回 needManualCopy，**绝不用别的东西凑一个假 Cookie**。
- *
- * @returns {Promise<{ok:boolean, reason:string, account?:object, isNew?:boolean}>}
- */
+/** 一键把浏览器当前登录账号加入池子（读不到 SESSDATA 时回报 needManualCopy） */
 export async function importBrowserAccount() {
   const bc = await readBrowserIdentityCookies();
   if (!bc.hasSessdata) return { ok: false, reason: 'needManualCopy' };
@@ -932,7 +819,19 @@ export async function exportEncryptedBackup(password) {
       codec: store.getCodec(),
       audioPref: store.getAudioPref(),
       cdnMode: store.getCdnMode(),
-      preferCdn: store.isPreferCdn()
+      preferCdn: store.isPreferCdn(),
+      cleanUrl: store.isCleanUrl(),
+      cleanVideo: store.isCleanVideo(),
+      cleanLive: store.isCleanLive(),
+      playerLayout: store.getPlayerLayout(),
+      rememberSpeed: store.isRememberSpeed(),
+      savedSpeed: store.getSavedSpeed(),
+      playerHotkeys: store.isPlayerHotkeys(),
+      noMiniPlayer: store.isNoMiniPlayer(),
+      skipCharge: store.isSkipCharge(),
+      autoNext: store.getAutoNext(),
+      showIpLocation: store.isShowIpLocation(),
+      feedMode: store.getFeedMode()
     }
   };
   const text = await encryptBackup(payload, password);
@@ -999,6 +898,25 @@ export async function importEncryptedBackup(rawText, password, opts = {}) {
     if (typeof s.audioPref === 'string' && AUDIO_PREFS.includes(s.audioPref)) store.setAudioPref(s.audioPref);
     if (typeof s.cdnMode === 'string' && CDN_MODES.includes(s.cdnMode)) store.setCdnMode(s.cdnMode);
     else if (typeof s.preferCdn === 'boolean') store.setPreferCdn(s.preferCdn);
+    if (typeof s.cleanUrl === 'boolean') store.setCleanUrl(s.cleanUrl);
+    if (typeof s.cleanVideo === 'boolean') store.setCleanVideo(s.cleanVideo);
+    if (typeof s.cleanLive === 'boolean') store.setCleanLive(s.cleanLive);
+    if (typeof s.playerLayout === 'string' && PLAYER_LAYOUTS.includes(s.playerLayout))
+      store.setPlayerLayout(s.playerLayout);
+    if (typeof s.rememberSpeed === 'boolean') store.setRememberSpeed(s.rememberSpeed);
+    if (
+      typeof s.savedSpeed === 'number' &&
+      Number.isFinite(s.savedSpeed) &&
+      s.savedSpeed >= 0.25 &&
+      s.savedSpeed <= 4
+    )
+      store.setSavedSpeed(s.savedSpeed);
+    if (typeof s.playerHotkeys === 'boolean') store.setPlayerHotkeys(s.playerHotkeys);
+    if (typeof s.noMiniPlayer === 'boolean') store.setNoMiniPlayer(s.noMiniPlayer);
+    if (typeof s.skipCharge === 'boolean') store.setSkipCharge(s.skipCharge);
+    if (typeof s.autoNext === 'string' && AUTO_NEXT_MODES.includes(s.autoNext)) store.setAutoNext(s.autoNext);
+    if (typeof s.showIpLocation === 'boolean') store.setShowIpLocation(s.showIpLocation);
+    if (typeof s.feedMode === 'string' && FEED_MODES.includes(s.feedMode)) store.setFeedMode(s.feedMode);
   }
   syncLegacyMirror();
   afterSwitch();

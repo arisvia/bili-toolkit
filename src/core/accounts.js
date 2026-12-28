@@ -1,29 +1,11 @@
-/**
- * 多账号池 —— 账号列表、当前身份、借用来源的解析。
- *
- * 这个模块只做**纯数据与决策**，不发任何网络请求：
- *   · 存储形状与旧版单账号数据的兼容迁移
- *   · 「当前是谁」与「从谁那里借」的解耦与自动选择
- * 身份探测（nav 请求）在 session.js 侧做，结果回写到这里。
- *
- * 三个概念必须分开，混在一起是这个功能最容易出错的地方：
- *   activeId  浏览器当前登录的是谁（一键切号改的就是它）
- *   borrowId  显式指定的借用来源；null = 自动
- *   自动解析  激活号有大会员就用它，没有就从池里找一个有大会员的
- *
- * 借用来源与当前身份分开，是为了让「用大会员号借权益、用普通号发弹幕」成立。
- * 把两者绑死的话，切到无权益号就立刻没有画质了 —— 那正是这个功能要解决的事。
- */
+/** 多账号池纯数据与决策层：activeId（当前登录）、borrowId（显式借用源）与自动解析解耦。 */
 import { store } from './store.js';
 import { sanitizeCookie, parseCookie, cookieFingerprint } from './cookie.js';
 import { PROBE_TTL_MS } from '../config.js';
 import { TEXT } from './text.js';
 import { log } from './log.js';
 
-/**
- * 账号 id 用 Cookie 指纹（SESSDATA 的 FNV 哈希）当键。
- * 好处：同一个账号粘贴两次不会产生重复条目，id 也不会泄露任何凭证内容。
- */
+/** 用 SESSDATA 的 FNV 哈希作账号 id（去重且不泄露凭证） */
 export function fingerprintId(cookie) {
   const fp = cookieFingerprint(sanitizeCookie(cookie));
   return fp && fp !== 'none' ? fp : '';
@@ -86,13 +68,7 @@ function normalizePool(raw) {
   return out;
 }
 
-/**
- * 兼容旧版单账号数据。
- *
- * 旧版把 Cookie 存在 `b.cookie`、身份存在 `b.lastAccount`，两者都是扁平键。
- * 升级后第一次读到 `b.accounts` 为空时，把它们收编进池子，然后**继续镜像写回** `b.cookie`
- * （不是删掉），这样即使用户降级回旧版本脚本，设置也不会凭空消失。
- */
+/** 兼容旧版单账号扁平键，首次读到空池时迁移 */
 function migrateLegacy() {
   const legacyCookie = store.getLegacyCookie();
   const legacyAccount = store.getLegacyAccount();
@@ -125,12 +101,7 @@ export function pool() {
   if (raw && typeof raw === 'object' && Array.isArray(raw.accounts) && raw.accounts.length) {
     return normalizePool(raw);
   }
-  // 池子是空的：可能是首次使用，也可能装着一个没有 SESSDATA 的废条目。
-  // 两种情况都再试一次旧数据迁移。这里**不能**把空池写回存储：
-  // 脚本管理器的 GM 存储是异步注入的，首次 document-start 读取时经常还没就绪，
-  // getPool() 会拿到 null；此时写空池会把用户真实的账号池覆盖掉，导致
-  // 首次进入番剧页一直用当前未开通大会员的账号，刷新后存储就绪才恢复。
-  // 空池只在用户主动增删账号时通过 savePool() 落盘。
+  // document-start 时 GM 存储可能未就绪返回 null，绝不能在此写回空池覆盖真实数据
   if (migrateLegacy()) return normalizePool(store.getPool());
   return emptyPool();
 }
@@ -156,17 +127,7 @@ export function activeAccount() {
 /* ------------------------------------------------------------------ *
  * 借用来源
  * ------------------------------------------------------------------ */
-/**
- * 解析「当前该用谁的 Cookie 去取播放地址」。
- *
- * @returns {{account: object|null, mode: 'manual'|'auto'|'self', reason: string}}
- *   manual 显式指定了借用来源
- *   auto   自动挑了一个池内有大会员的号
- *   self   池里只有激活号，或没有任何号有会员 —— 只能用自己的
- *
- * 手动锁定优先于自动是刻意的。但锁定一个没权益的号时不能静默生效 ——
- * 借用毫无效果而用户看不到解释，所以用 reason 把原因如实说出来。
- */
+/** 解析当前借用源（manual 锁定 / auto 自动 / self 本号）；锁定无权益时经 reason 告知 */
 export function resolveBorrow() {
   const p = pool();
   if (p.borrowId) {
@@ -222,9 +183,7 @@ export function addAccount(cookieInput, meta = {}) {
   const mid = String(meta.mid || parsed.DedeUserID || '');
   const existing =
     p.accounts.find((a) => a.id === id) || (mid ? p.accounts.find((a) => a.mid && a.mid === mid) : null);
-  // Cookie 变了就是换了凭证 —— 旧的探测结论（会员状态、昵称）全部作废。
-  // 只清 checkedAt 而留着 vipStatus 会出现这种假象：
-  // 用户粘了一份已失效的 Cookie 进来、探测失败，面板却继续显示「大会员」。
+  // Cookie 变更则作废旧探测结论，避免失效凭据继续显示「大会员」
   const sameCookie = !!existing && existing.cookie === cookie;
 
   const acc = normalizeAccount({
@@ -343,11 +302,7 @@ export function markProbed(id, info) {
   const p = pool();
   const acc = p.accounts.find((a) => a.id === id);
   if (!acc) return false;
-  /*
-   * 空值一律保留原值：probeIdentity 缺字段时给的是**空串而非 undefined**，
-   * `??` 兜不住，会把池里存好的 mid/uname 清成空 —— isActive 匹配失效、
-   * activeId 回写不再触发、switchLoginTo 丢失 DedeUserID 来源。
-   */
+  // 空值保留原值：probeIdentity 缺字段时给的是空串而非 undefined
   if (info.mid !== undefined && info.mid !== null && String(info.mid) !== '') acc.mid = String(info.mid);
   if (info.uname !== undefined && info.uname !== null && String(info.uname) !== '')
     acc.uname = String(info.uname);

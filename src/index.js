@@ -1,16 +1,9 @@
-/**
- * 入口。
- *
- * 启动顺序很重要：
- *   1. 生成通道令牌（每次页面加载随机）
- *   2. 先把消息通道挂上 —— 否则钩子注入后立刻发来的 hello 会丢失
- *   3. 再把钩子注入主世界（配置内联，见 core/inject.js）
- *   4. 最后起 UI
- */
+/** 入口：令牌 → 消息通道 → 主世界钩子 → 增强模块 → UI。 */
 import hookSource from './injected/hook.js';
 import { setToken, startBus, pushConfig } from './core/bus.js';
 import { injectHook, liveConfig } from './core/inject.js';
-import { store, SYNC_KEYS } from './core/store.js';
+import { store, SYNC_KEYS, FEATURE_SYNC_KEYS } from './core/store.js';
+import { initFeatures, syncFeatures } from './features/index.js';
 import { resetCache } from './core/proxy.js';
 import { setDebug, log, printBanner } from './core/log.js';
 import { TEXT } from './core/text.js';
@@ -94,22 +87,16 @@ function boot() {
     else pushConfig(liveConfig());
     refreshPanel();
   });
+  try {
+    initFeatures();
+  } catch (e) {}
 
-  // 提前把 wbi 密钥拉好。原来是懒加载（等第一次要签名时才去取），
-  // 而播放器的首个 playurl 往往几十毫秒内就到，必然赶不上 → 第一次永远退回原始参数。
-  const initialConfigReady = store.isEnabled() && hasCookie();
-  if (initialConfigReady) {
-    try {
-      sessionStorage.removeItem('bili-vip:auto-reload:' + location.pathname + location.search);
-    } catch (e) {}
-  }
   const warmMixin = () => {
     ensureMixinKey().then((k) => {
       if (!k) log.warn(TEXT.startup.noMixinKey);
       else refreshPanel();
     });
   };
-  /** 借用链自愈：后台静默重探「失效 / 未探测 / 过期」的账号，绝不阻塞起播 */
   const healAccounts = () => {
     try {
       autoReprobe()
@@ -182,6 +169,12 @@ function boot() {
   restorePlaybackProgress();
   store.onChange(SYNC_KEYS, (key, _oldVal, _newVal, remote) => {
     if (!remote) return;
+    if (FEATURE_SYNC_KEYS.includes(key)) {
+      if (key === 'b.feedMode') pushConfig(liveConfig());
+      syncFeatures();
+      refreshPanel();
+      return;
+    }
     resetCache();
     if (key === 'b.accounts') invalidateBrowserWho();
     pushConfig(liveConfig());

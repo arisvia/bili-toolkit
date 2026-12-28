@@ -1,12 +1,4 @@
-/**
- * 响应补丁。
- *
- * 四条独立的补丁：
- *  1) patchVipFlags  —— 把「会员形状」的字段改成大会员（共享实现见 src/shared/vip.js）。
- *  2) stripTrialFlags —— 删除试看标记（默认关闭，仅用于排查对照）。
- *  3) reorderStreams —— 音频按码率/音质降序，视频在同一分辨率内按编码偏好重排。
- *  4) reorderCdnUrls —— 可选优选官源 CDN，将已知卡顿的 PCDN/MCDN 节点降权到备选末尾。
- */
+/** 响应补丁：VIP 字段、试看标记、音视频流重排、官源 CDN 优选。 */
 import { DEFAULTS, CODEC_PRESETS } from '../config.js';
 import { patchVipFlags } from '../shared/vip.js';
 import { patchRegion } from './region.js';
@@ -59,11 +51,7 @@ function sortAudioList(list) {
   return false;
 }
 
-/**
- * 1. 按音频策略处理音轨：hi（默认高码率优先）/ auto（原样）/ nodolby（移除杜比音轨防部分设备无声）。
- * 2. 在保持分辨率档位原始先后顺序的前提下，按用户编码偏好对同一分辨率内的视频流重排。
- * @returns {boolean} 是否发生实际顺序变动
- */
+/** 音轨按策略处理并在各分辨率内按编码偏好重排 */
 export function reorderStreams(root, codecPref = 'auto', audioPref = 'hi') {
   const src = resolveMediaContainer(root);
   const dash = src && src.dash;
@@ -123,13 +111,7 @@ const CDN_MIRROR_PATTERNS = {
   hw: /(?:mirror|estg)hw/i
 };
 
-/**
- * 给媒体流 URL 打优先级分（数值越小越优先）：
- *  -1: 命中用户指定的官源镜像（ali / cos / hw）
- *   0: 官源 UPOS 镜像节点（upos-sz-mirror* / upos-hz-mirror* / cn-*.bilivideo.com 等）
- *   1: 其他常规 CDN（不含明显 PCDN 特征）
- *   2: 已知 PCDN / MCDN / 非常规高端口边缘节点
- */
+/** 媒体流 CDN 评分：-1 指定官源镜像 / 0 官源 UPOS / 1 常规 / 2 PCDN */
 export function scoreCdnUrl(raw, cdnMode = 'auto') {
   if (typeof raw !== 'string' || !raw) return 9;
   let u;
@@ -244,12 +226,7 @@ export function reorderCdnUrls(root, cdnMode = 'auto') {
   return changed;
 }
 
-/**
- * 统一的响应补丁入口。
- * @param {string} text 原始 JSON 文本
- * @param {{patchVip?:boolean, stripTrial?:boolean, region?:string, codec?:string, audio?:string, preferCdn?:boolean, cdnMode?:string}} opts
- * @returns {string}
- */
+/** 统一响应补丁入口 */
 export function patchJsonText(text, opts = {}) {
   const patchVip = opts.patchVip !== undefined ? opts.patchVip : DEFAULTS.patchUi !== false;
   const stripTrial = opts.stripTrial === true;

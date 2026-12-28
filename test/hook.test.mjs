@@ -1179,6 +1179,141 @@ console.log('\n[20] 直播 /blanc/ iframe 接管、ssr-hydrate 被动上报与 s
   ssEnv.win.__teardown();
 }
 
+console.log('\n[21] 首页匿名去茧房推荐 (feedMode=anon)');
+{
+  const fetchCalls = [];
+  const xhrCalls = [];
+  const listeners = [];
+  const timeouts = new Set();
+  const intervals = new Set();
+  const w = {};
+  w.window = w;
+  w.globalThis = w;
+  w.location = {
+    href: 'https://www.bilibili.com/',
+    origin: 'https://www.bilibili.com',
+    hostname: 'www.bilibili.com',
+    pathname: '/',
+    search: ''
+  };
+  w.history = { pushState() {}, replaceState() {} };
+  w.console = { info() {}, warn() {}, error() {}, debug() {} };
+  w.URL = URL;
+  w.URLSearchParams = URLSearchParams;
+  w.Headers = Headers;
+  w.Request = Request;
+  w.Response = Response;
+  w.Promise = Promise;
+  w.Object = Object;
+  w.JSON = JSON;
+  w.Event = Event;
+  w.setTimeout = (fn, ms) => {
+    const id = setTimeout(() => {
+      timeouts.delete(id);
+      fn();
+    }, ms);
+    timeouts.add(id);
+    return id;
+  };
+  w.clearTimeout = (id) => {
+    timeouts.delete(id);
+    clearTimeout(id);
+  };
+  w.setInterval = (fn, ms) => {
+    const id = setInterval(fn, ms);
+    intervals.add(id);
+    return id;
+  };
+  w.clearInterval = (id) => {
+    intervals.delete(id);
+    clearInterval(id);
+  };
+  w.addEventListener = (t, fn) => {
+    if (t === 'message') listeners.push(fn);
+  };
+  w.postMessage = () => {};
+  w.XMLHttpRequest = class {
+    constructor() {
+      this.withCredentials = true;
+    }
+    open(m, u) {
+      this._m = m;
+      this._u = u;
+    }
+    setRequestHeader() {}
+    send() {
+      xhrCalls.push({ url: this._u, withCredentials: this.withCredentials });
+    }
+  };
+  w.fetch = (input, init) => {
+    fetchCalls.push({ input, init });
+    return Promise.resolve(new Response('{"code":0}', { headers: { 'content-type': 'application/json' } }));
+  };
+  vm.createContext(w);
+  vm.runInContext(
+    HOOK.replace(
+      '__BILI_VIP_CFG__',
+      JSON.stringify({
+        ns: '__BILI_VIP__',
+        token: TOKEN,
+        hosts: ['api.bilibili.com'],
+        sandboxEntries: [],
+        localEntries: [],
+        timeoutMs: 2000,
+        hidePlayinfo: true,
+        canBorrow: true,
+        patchVip: true,
+        patchUi: true,
+        borrowScope: 'all',
+        prefetch: false,
+        feedMode: 'anon'
+      })
+    ),
+    w,
+    { filename: 'hook-feed.js' }
+  );
+
+  await w.fetch('https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?ps=10', {
+    method: 'GET'
+  });
+  check(
+    'feedMode=anon 时首页 fetch feed/rcmd 强制 credentials=omit',
+    fetchCalls[0] && fetchCalls[0].init && fetchCalls[0].init.credentials === 'omit',
+    fetchCalls[0]
+  );
+
+  await w.fetch('https://api.bilibili.com/x/web-interface/nav', { credentials: 'include' });
+  check(
+    'feedMode=anon 不剥离首页非推荐接口 Cookie',
+    fetchCalls[1] && fetchCalls[1].init && fetchCalls[1].init.credentials === 'include',
+    fetchCalls[1]
+  );
+
+  const fx = new w.XMLHttpRequest();
+  fx.open('GET', 'https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?ps=10');
+  fx.send();
+  check(
+    'feedMode=anon 时首页 XHR feed/rcmd 置 withCredentials=false',
+    xhrCalls[0] && xhrCalls[0].withCredentials === false,
+    xhrCalls[0]
+  );
+
+  for (const fn of listeners) {
+    fn({ data: { __ns: '__BILI_VIP__', type: 'cfg', token: TOKEN, cfg: { feedMode: 'off' } } });
+  }
+  await w.fetch('https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?ps=10', {
+    credentials: 'include'
+  });
+  check(
+    'feedMode=off 后恢复原样透传 credentials',
+    fetchCalls[2] && fetchCalls[2].init && fetchCalls[2].init.credentials === 'include',
+    fetchCalls[2]
+  );
+
+  timeouts.forEach(clearTimeout);
+  intervals.forEach(clearInterval);
+}
+
 allTeardowns.forEach((fn) => fn());
 
 console.log('');

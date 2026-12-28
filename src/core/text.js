@@ -1,20 +1,11 @@
-/**
- * 面板文案 —— 唯一事实源。
- *
- * 为什么要集中：这些字散在 panel.js 的十几处字符串里，
- * 想统一语气或改一个错字要翻半个文件，而且很容易漏掉。
- *
- * 写作原则：
- *   · 一句话说一件事，不写"本脚本""我们"这类自称
- *   · 只在用户可能踩坑的地方解释，能点一下就知道的不写
- *   · 折叠区才放长说明，主界面一律短句
- */
+/** 面板文案（唯一事实源）。 */
 
 export const TEXT = {
   /* --- 顶部导航 --- */
   tabs: {
     play: '播放',
     pool: '账号',
+    enhance: '增强',
     settings: '设置'
   },
 
@@ -40,7 +31,7 @@ export const TEXT = {
 
   /* --- 当前播放流导出 --- */
   streamExport: {
-    summary: '导出流与命令',
+    summary: '导出流与素材',
     empty: '播放或切换清晰度后显示可用音视频流',
     videoLabel: '视频流',
     audioLabel: '音频流',
@@ -51,7 +42,23 @@ export const TEXT = {
     copied: '已复制到剪贴板',
     copyFailed: '复制失败，请检查剪贴板权限',
     unavailable: '当前暂无可用流地址',
-    dashOnlyHint: 'DASH 为音视频分离流，合并播放需 FFmpeg'
+    dashOnlyHint: 'DASH 为音视频分离流，合并播放需 FFmpeg',
+    assetsLabel: '快捷素材',
+    openCover: '高清封面',
+    screenshot: '原帧截图',
+    exportSub: '导出字幕',
+    copyCleanUrl: '干净链接',
+    coverOpened: '已打开原图封面并复制链接',
+    coverUnavailable: '当前页面未找到封面图',
+    shotDone: (w, h) => `已保存原帧截图 ${w}×${h}`,
+    shotUnavailable: '未找到正在播放的视频画面',
+    shotFailed: '截图失败（当前画面受跨域限制）',
+    subLoading: '正在获取字幕…',
+    subDone: (lan, n) => `已导出 ${lan} 字幕（${n} 条）`,
+    subEmpty: '当前视频暂无可导出的 CC / AI 字幕',
+    subNoVideo: '当前页面未识别到视频信息',
+    subFailed: '获取字幕失败，请稍后重试',
+    cleanUrlCopied: '已复制无追踪参数链接'
   },
 
   /* --- 取流策略 --- */
@@ -107,6 +114,55 @@ export const TEXT = {
     }
   },
 
+  /* --- 轻量增强 --- */
+  enhance: {
+    playerTitle: '播放器增强',
+    cleanTitle: '页面与链接净化',
+    layoutLabel: '默认布局',
+    layoutTip: '进入视频或番剧页时自动切换一次，手动退出后不会强行切回',
+    layouts: {
+      off: '关',
+      wide: '宽屏',
+      web: '网页全屏'
+    },
+    autoNextLabel: '自动连播',
+    autoNextTip: '仅连播分P：关闭推荐连播、保留合集/分P自动切集；播完暂停：全部视频播完即停',
+    autoNextModes: {
+      default: '默认',
+      list: '仅连播分P',
+      off: '播完暂停'
+    },
+    rememberSpeed: '记忆与扩展倍速',
+    rememberSpeedTip: '记住播放倍速并扩展 2.5x / 3.0x / 4.0x 菜单档位',
+    hotkeys: '快捷键与截图',
+    hotkeysTip: '帧步进 , / . · 调速 [ / ] / \\ · 原帧截图 Shift+S',
+    noMini: '禁用滚动小窗',
+    noMiniTip: '向下滚动看评论时不再弹出右下角悬浮小窗',
+    skipCharge: '跳过充电鸣谢',
+    skipChargeTip: '片尾出现充电鸣谢时自动点击跳过',
+    cleanLive: '直播间清爽',
+    cleanLiveTip: '隐藏礼物栏、PK 条、进场特效与活动挂件（自动穿透 /blanc/ 框架）',
+    cleanVideo: '去广告与横幅',
+    cleanVideoTip: '隐藏反插件检测横幅、首页/视频/动态/搜索页推广广告与播放器互动弹窗',
+    showIpLocation: '评论 IP 属地',
+    showIpLocationTip: '在视频、番剧、动态与专栏评论及楼中楼旁显示 IP 属地（零额外请求）',
+    feedLabel: '首页推荐',
+    feedTip: '切换首页推荐流算法：匿名去茧房不携带登录态，打破信息茧房',
+    feedModes: {
+      off: '默认',
+      anon: '匿名去茧房'
+    },
+    cleanUrl: '链接净化',
+    cleanUrlTip: '自动清理地址栏中的 spm_id_from / vd_source 等追踪参数',
+    hint: '全部默认关闭，按页面按需生效；关闭时不注入样式、不挂监听。',
+    hud: {
+      speed: (r) => `倍速 ${r}x`,
+      frameBack: '◀ -1 帧',
+      frameNext: '▶ +1 帧',
+      shot: (w, h) => `已截图 ${w}×${h}`
+    }
+  },
+
   /* --- 区域 --- */
   region: {
     title: '区域形态',
@@ -131,7 +187,6 @@ export const TEXT = {
     notLoggedInTip: '浏览器未登录，点下方卡片「登录到此号」即可登录。',
     labels: {
       current: '登录中',
-      /** 池里记着它是当前号，但浏览器实际登录的是别人 —— 不能再显示「登录中」 */
       currentMismatch: '记录为当前',
       borrowed: '借用中',
       vip: '大会员',
@@ -158,7 +213,7 @@ export const TEXT = {
       loginToBrowser: '将此账号的 Cookie 写入浏览器并登录？弹幕、评论、投币之后都记在这个号名下。',
       remove: '把这个账号从池中移除？浏览器当前登录不会被改变。'
     },
-    /** 池内没有账号可用时的兜底说明（switcher 会带回更具体的原因） */
+    /** 池内无可用账号时的兜底文案 */
     emptyBorrow: '账号池为空，且没有旧的单账号设置',
     borrowNoSessdata: '（借用源缺少 SESSDATA）',
     borrowFromMember: '当前账号非会员',
@@ -187,11 +242,6 @@ export const TEXT = {
       autoBorrowTip: '解除手动锁定，恢复为系统自动挑选借用来源',
       recheckTip: '联网核验该账号的昵称、头像与大会员状态',
       recheckAllTip: '依次核验池内全部账号的会员状态',
-      /**
-       * 池里记着 activeId，但浏览器实际登录的不是它 —— 多半是用户在别处换了登录。
-       * 这种状态下最危险的是界面还在显示「登录中」：用户会以为池子是准的。
-       * 所以除了提示，还要把那个标记降级（见 panel.js 的 poolRow）。
-       */
       browserMismatch: '池内记录与浏览器实际登录不一致，切号或加入池子后自动对齐。',
       credDrifted:
         '检测到当前登录账号凭据已由 B 站自动轮换，但管理器无法读取 HttpOnly SESSDATA；切号前建议重新扫码或粘贴更新，以免旧凭据失效。',
@@ -343,7 +393,6 @@ export const TEXT = {
     autoBorrowOk: '已恢复自动挑选借用来源',
     autoBorrowFail: '恢复失败：',
     quality: '画质档位 → ',
-    /** 画质档位的中文名；键与 config.js 的 QUALITY_PRESETS 一致，qn 由那边给出 */
     qualityName: { max: '自动最高', uhd: '4K', hd60: '1080P60', hd: '1080P' },
     region: '区域形态 → ',
     regionTail: '（刷新页面生效）',
@@ -363,7 +412,6 @@ export const TEXT = {
     recheckMid: '（mid=',
     recheckMidEnd: '）',
     strategy: '\n发送方式 ',
-    /** switcher.js 返回给面板的 reason（面向用户） */
     switchAlready: '已是当前身份，已重写一次 Cookie',
     switchLogged: '已切换登录态到 ',
     fieldFail: '写入失败：',
@@ -437,17 +485,11 @@ export const TEXT = {
   }
 };
 
-/**
- * 分级徽章的配色，供面板外的独立页面（cookie-helper.html）使用。
- *
- * 面板自己不用它 —— 面板的标签配色要跟着明暗主题走，写死颜色在深色主题下
- * 对比度不够。面板走 panel.js 里的 `.tag` 类 + CSS 变量。
- */
+/** 独立页面（cookie-helper.html）分级徽章配色 */
 export const TIER_STYLE = {
   required: 'rgba(245,108,108,.18);color:#c93a3a',
   ogv: 'rgba(230,162,60,.2);color:#9a6a10',
   identity: 'rgba(0,150,136,.14);color:#00796b',
-  // 「浏览器自带」刻意做得很淡：它表示「不需要你操心」，不是「次要」
   auto: 'rgba(128,128,128,.1);color:rgba(20,22,26,.45)',
   optional: 'rgba(128,128,128,.14);color:rgba(20,22,26,.55)'
 };
