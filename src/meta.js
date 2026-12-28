@@ -5,13 +5,13 @@
  * 否则会被 esbuild 打包进正文代码作为无用死字符串残留。
  */
 
-export const VERSION = '1.5.3';
+export const VERSION = '1.6.0';
 
 export const NAME = 'bili-toolkit';
 export const NS = 'bili-toolkit';
 
 export const DESCRIPTION =
-  'B 站账号管理与播放辅助工具：支持多账号切换、播放流策略与官源 CDN 优选、音视频流查看与导出。';
+  'B 站账号管理与播放辅助工具：支持多账号切换、播放流策略与官源 CDN 优选、流与素材导出及轻量页面与播放器增强。';
 
 export const AUTHOR = 'arisvia';
 export const LICENSE = 'MIT';
