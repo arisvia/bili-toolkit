@@ -3,6 +3,14 @@
 本项目所有显著变更均记录于此文件。
 版本格式遵循 [语义化版本 2.0.0 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v1.6.1] - 2026-12-30
+
+### 修复与优化
+- **修复分 P / 自动连播切视频后状态被误清空**：`routeChange` 改为按媒体身份（`bvid` / `epId` / `cid`）精准比对（`clearCurrentMediaIfMismatch` / `resetStreamExportIfMismatch`），保留 B 站 `4.10.x` 在 `history.pushState` 之前已完成的 `wbi/playurl` 实时画质、码率与流列表。
+- **隔离 `prefetch` 预热请求**：`prefetch()` 携带 `isPrefetch: true`，缓存命中与网络返回均不再覆盖 `stats.current`、误增 `proxyOk` / `cacheServed` 或把 `实时` 改为 `缓存`；真实播放请求合并（`coalesce`）到在途预热上时仍在完成后正常写入面板状态与流导出。
+- **补齐多 P 与 `/list/` 路由切换感知**：`prefetch.js` 同时监听 `pushState` / `replaceState` / `popstate` 并按 `path + ?bvid + ?p` 归一化去重（仅改进度或追踪参数零操作）；`detectPlayingVideo()` 兼容 `?bvid=`，`isVodPath` 补充 `/list/`。
+- **防止旧标题串位并增加播放器状态兜底**：`recordMediaStreams()` 识别 pre-`pushState` 跨视频切换时不继承上一视频的 `pageIndex` / `partTitle` / `<h1>` 标题，并在路由更新后延迟调用 `refreshCurrentMediaTitle()` 刷新；`resolveLiveMedia()` 在 `stats.current` 为空但播放器活跃时兜底展示实时画质、码率、节点与音轨。
+
 ## [v1.6.0] - 2026-12-28
 
 ### 新增

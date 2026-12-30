@@ -1,6 +1,6 @@
 {
   "name": "bili-toolkit",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "private": true,
   "type": "module",
   "description": "B 站账号管理与播放辅助工具：支持多账号切换、播放流策略与官源 CDN 优选、流与素材导出及轻量页面与播放器增强。",
