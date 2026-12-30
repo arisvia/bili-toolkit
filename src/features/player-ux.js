@@ -12,7 +12,7 @@ const EXT_RATES = [4, 3, 2.5];
 const FRAME_STEP = 1 / 30;
 const AUTO_NEXT_SWITCH_SEL =
   '.next-play .switch-button.on, .next-play .switch-btn.on, .auto-play .switch-btn.on, .continuous-btn .switch-btn.on';
-const isVodPath = (p) => p.startsWith('/video/') || p.startsWith('/bangumi/play/');
+const isVodPath = (p) => p.startsWith('/video/') || p.startsWith('/bangumi/play/') || p.startsWith('/list/');
 const isEditable = (n) =>
   !!n && (/^(INPUT|TEXTAREA|SELECT)$/.test(String(n.tagName || '').toUpperCase()) || !!n.isContentEditable);
 const routeKey = (loc) => (loc.pathname || '') + (loc.search || '');

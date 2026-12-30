@@ -1,11 +1,18 @@
 /** 沙箱 ↔ 主世界消息通道（独立复检白名单）。 */
 import { NS } from '../config.js';
 import { handleRequest, prefetch, summarize } from './proxy.js';
-import { log, stats, setCurrentMedia, clearCurrentMedia } from './log.js';
+import { log, stats, setCurrentMedia, clearCurrentMediaIfMismatch, extractRouteIdentity } from './log.js';
 import { softLogout } from './switcher.js';
-import { recordMediaStreams, resetStreamExport } from './stream-export.js';
+import {
+  recordMediaStreams,
+  resetStreamExportIfMismatch,
+  refreshCurrentMediaTitle,
+  detectPlayingVideo,
+  getKnownPages
+} from './stream-export.js';
 
 let channelToken = '';
+let titleRefreshTimer = null;
 const routeListeners = new Set();
 
 /** 订阅 SPA 路由变化事件（主世界钩子 pushState / popstate 转发）。 */
@@ -142,16 +149,40 @@ export function startBus(getConfig) {
         const text = typeof d.body === 'string' ? d.body : JSON.stringify(d.body);
         const sum = summarize(text);
         if (sum && (sum.quality || (sum.videoStreams && sum.videoStreams.length) || sum.durl)) {
-          setCurrentMedia(epId, sum, false);
+          setCurrentMedia(epId, sum, false, d.url || '');
         }
         break;
       }
       case 'routeChange': {
-        clearCurrentMedia();
-        resetStreamExport();
+        if (titleRefreshTimer) {
+          clearTimeout(titleRefreshTimer);
+          titleRefreshTimer = null;
+        }
+        const route = { path: d.path || '', search: d.search || '', cid: '' };
+        const { bvid, pageIndex } = extractRouteIdentity(route.path, route.search);
+        if (bvid) {
+          if (pageIndex > 0) {
+            const pages = getKnownPages(bvid);
+            const matched = pages.find((p) => Number(p.page) === pageIndex);
+            if (matched && matched.cid) route.cid = String(matched.cid);
+          } else {
+            const playing = detectPlayingVideo();
+            if (playing.bvid && playing.bvid.toLowerCase() === bvid.toLowerCase() && playing.cid) {
+              route.cid = String(playing.cid);
+            }
+          }
+        }
+        clearCurrentMediaIfMismatch(route);
+        const resetExport = resetStreamExportIfMismatch(route);
+        if (!resetExport && typeof setTimeout === 'function') {
+          titleRefreshTimer = setTimeout(() => {
+            titleRefreshTimer = null;
+            refreshCurrentMediaTitle();
+          }, 500);
+        }
         for (const fn of routeListeners) {
           try {
-            fn(d.path || '');
+            fn(d.path || '', d.search || '');
           } catch {}
         }
         break;

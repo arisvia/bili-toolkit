@@ -528,6 +528,91 @@ console.log('\n[4] 加固项：URL 转义、编码偏好保留、合集防误判
   sbCol.ctx.document.querySelector = () => null;
   const cleanedTitle = expCol.getPageVideoTitle({ bvid: '', cid: '', epId: '8557752', pageIndex: 1 });
   check('番剧标题后缀被完整清洗', cleanedTitle === '新米奇妙妙屋 第一季第4集', cleanedTitle);
+
+  // 4.6 pre-pushState 跨视频隔离、mismatch 重置与标题刷新
+  const sbSpa = makeSandbox();
+  sbSpa.ctx.location.href = 'https://www.bilibili.com/video/BV1FIRST1111?p=2';
+  sbSpa.ctx.location.pathname = '/video/BV1FIRST1111';
+  sbSpa.ctx.location.search = '?p=2';
+  sbSpa.ctx.__INITIAL_STATE__ = {
+    bvid: 'BV1FIRST1111',
+    videoData: {
+      bvid: 'BV1FIRST1111',
+      pages: [
+        { page: 1, cid: 111, part: '一' },
+        { page: 2, cid: 222, part: '二' }
+      ]
+    }
+  };
+  sbSpa.ctx.player = { getVideoData: () => ({ bvid: 'BV1FIRST1111', cid: 222, p: 2, part: '二' }) };
+  let curH1 = '第一个视频标题';
+  sbSpa.ctx.document.querySelector = (sel) => (sel === 'h1.video-title' ? { textContent: curH1 } : null);
+  const { exp: expSpa } = await loadExports(sbSpa.ctx);
+  const bv2Media = expSpa.recordMediaStreams(
+    'video-playurl',
+    JSON.stringify({
+      code: 0,
+      data: {
+        quality: 120,
+        dash: {
+          video: [{ id: 120, codecid: 13, bandwidth: 8000000, baseUrl: 'https://upos.example.com/bv2.m4s' }],
+          audio: [{ id: 30280, bandwidth: 192000, baseUrl: 'https://upos.example.com/bv2-a.m4s' }]
+        }
+      }
+    }),
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1SECND2222&cid=999'
+  );
+  check(
+    'pre-pushState 切到 BV2 时不继承 BV1 的 pageIndex/partTitle/h1 标题',
+    bv2Media.bvid === 'BV1SECND2222' &&
+      bv2Media.cid === '999' &&
+      bv2Media.pageIndex === 1 &&
+      bv2Media.partTitle === '' &&
+      bv2Media.title === 'BV1SECND2222',
+    bv2Media
+  );
+  check(
+    'routeChange 目标就是 BV2 时保留刚记录的流列表',
+    expSpa.resetStreamExportIfMismatch({ path: '/video/BV1SECND2222', search: '' }) === false &&
+      expSpa.getCurrentMedia().videoTracks.length === 1
+  );
+  sbSpa.ctx.location.href = 'https://www.bilibili.com/video/BV1SECND2222';
+  sbSpa.ctx.location.pathname = '/video/BV1SECND2222';
+  sbSpa.ctx.location.search = '';
+  sbSpa.ctx.__INITIAL_STATE__ = {
+    bvid: 'BV1SECND2222',
+    videoData: { bvid: 'BV1SECND2222', pages: [{ page: 1, cid: 999, part: '' }] }
+  };
+  sbSpa.ctx.player = { getVideoData: () => ({ bvid: 'BV1SECND2222', cid: 999, p: 1, part: '' }) };
+  curH1 = '第二个视频正式标题';
+  check(
+    'refreshCurrentMediaTitle 在 pushState 后更新 BV2 标题',
+    expSpa.refreshCurrentMediaTitle() === true && expSpa.getCurrentMedia().title === '第二个视频正式标题',
+    expSpa.getCurrentMedia().title
+  );
+  check(
+    'routeChange 切到 BV3 时清空 BV2 流列表',
+    expSpa.resetStreamExportIfMismatch({ path: '/video/BV1THIRD3333', search: '' }) === true &&
+      expSpa.getCurrentMedia().videoTracks.length === 0
+  );
+  expSpa.recordMediaStreams(
+    'video-playurl',
+    JSON.stringify({
+      code: 0,
+      data: {
+        quality: 80,
+        dash: {
+          video: [{ id: 80, codecid: 7, bandwidth: 3000000, baseUrl: 'https://upos.example.com/bv3.m4s' }]
+        }
+      }
+    }),
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1THIRD3333&cid=333'
+  );
+  check(
+    'routeChange 切回首页 / 时清空流列表',
+    expSpa.resetStreamExportIfMismatch({ path: '/', search: '' }) === true &&
+      expSpa.getCurrentMedia().videoTracks.length === 0
+  );
 }
 
 console.log('');

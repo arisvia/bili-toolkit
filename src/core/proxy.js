@@ -619,6 +619,7 @@ export function isAnonymousPlayurlResponse(ep, prep, summary) {
 
 export async function handleProxy(ep, msg) {
   const method = msg.method || 'GET';
+  const isPrefetch = !!msg.isPrefetch;
   const ttl = store.getCacheTtl();
   // key 为 null 表示「无法安全地标识这一集」（通常是缺 cid），此时一律不读不写缓存：
   // 宁可多发一次请求，也不能把别的集/别的账号的播放地址喂给播放器。
@@ -626,10 +627,12 @@ export async function handleProxy(ep, msg) {
 
   const cached = key ? cacheGet(key) : undefined;
   if (cached) {
-    stats.cacheServed++;
-    log.debug(`[缓存命中] ${ep.id}`);
-    setCurrentMedia(ep.id, cached.summary, true);
-    recordMediaStreams(ep.id, cached.body, msg.url);
+    if (!isPrefetch) {
+      stats.cacheServed++;
+      log.debug(`[缓存命中] ${ep.id}`);
+      setCurrentMedia(ep.id, cached.summary, true, msg.url);
+      recordMediaStreams(ep.id, cached.body, msg.url);
+    }
     return {
       passthrough: false,
       status: cached.status,
@@ -753,16 +756,6 @@ export async function handleProxy(ep, msg) {
       const summary = summarize(patched);
       const effectiveUpgraded = prep.upgraded && !usedOriginalFallback;
       const viaTag = sameAsBrowser ? '，浏览器原生登录态' : '';
-      stats.proxyOk++;
-      stats.lastEndpoint = ep.id;
-      stats.lastError = '';
-      setCurrentMedia(ep.id, summary, false);
-      recordMediaStreams(ep.id, patched, msg.url);
-      log.info(
-        `代理成功 ${ep.id}${effectiveUpgraded ? '（已抬高画质参数' + (prep.signed ? '并重签 wbi' : '') + viaTag + '）' : '（原始参数' + viaTag + '）'}` +
-          ` 画质=${summary.quality ?? '-'} 码流=${summary.videoStreams.length} 条` +
-          (prep.note ? ` [${prep.note}]` : '')
-      );
       return {
         passthrough: false,
         status: res.status,
@@ -771,12 +764,34 @@ export async function handleProxy(ep, msg) {
         headersRaw: res.headersRaw,
         summary,
         upgraded: effectiveUpgraded,
-        usedOriginalFallback
+        usedOriginalFallback,
+        signed: prep.signed,
+        viaTag,
+        note: prep.note
       };
     }
 
     return { passthrough: true };
   });
+
+  if (!result.passthrough) {
+    if (isPrefetch) {
+      log.debug(
+        `[预热缓存] ${ep.id} 画质=${result.summary && result.summary.quality !== undefined ? result.summary.quality : '-'}`
+      );
+    } else {
+      stats.proxyOk++;
+      stats.lastEndpoint = ep.id;
+      stats.lastError = '';
+      setCurrentMedia(ep.id, result.summary, false, msg.url);
+      recordMediaStreams(ep.id, result.body, msg.url);
+      log.info(
+        `代理成功 ${ep.id}${result.upgraded ? '（已抬高画质参数' + (result.signed ? '并重签 wbi' : '') + (result.viaTag || '') + '）' : '（原始参数' + (result.viaTag || '') + '）'}` +
+          ` 画质=${result.summary.quality ?? '-'} 码流=${result.summary.videoStreams.length} 条` +
+          (result.note ? ` [${result.note}]` : '')
+      );
+    }
+  }
 
   // 参数被拒后退回的响应绝不缓存；仅因瞬时缺 wbi 密钥未抬高时用 5s 短缓存，避免把低画质锁死 120s
   const effectiveTtl = result.usedOriginalFallback
@@ -855,9 +870,13 @@ export async function handleRequest(msg) {
  * 这是「首次打开就能出大会员画质、且不必反复切选集」的关键优化。
  */
 export function prefetch(url, method, body, headers) {
-  return handleRequest({ url, method: method || 'GET', body: body || '', headers: headers || {} }).catch(
-    () => null
-  );
+  return handleRequest({
+    url,
+    method: method || 'GET',
+    body: body || '',
+    headers: headers || {},
+    isPrefetch: true
+  }).catch(() => null);
 }
 
 export function resetCache() {

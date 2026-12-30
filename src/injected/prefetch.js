@@ -2,10 +2,26 @@
 
 export function createPrefetcher(getState, post, onRouteChange) {
   let lastPrefetchKey = '';
-  let lastRoutePath = '';
-  try {
-    lastRoutePath = typeof location !== 'undefined' ? String(location.pathname || '') : '';
-  } catch (e) {}
+  function getRouteState() {
+    try {
+      const path = typeof location !== 'undefined' ? String(location.pathname || '') : '';
+      const search = typeof location !== 'undefined' ? String(location.search || '') : '';
+      let bvid = '';
+      let p = '';
+      try {
+        const sp = new URLSearchParams(search);
+        bvid = sp.get('bvid') || '';
+        p = sp.get('p') || '';
+      } catch (e) {}
+      const parts = [];
+      if (bvid) parts.push('bvid=' + bvid);
+      if (p) parts.push('p=' + p);
+      return { path, search, key: path + (parts.length ? '?' + parts.join('&') : '') };
+    } catch (e) {
+      return { path: '', search: '', key: '' };
+    }
+  }
+  let lastRouteKey = getRouteState().key;
 
   function fire(url) {
     if (url === lastPrefetchKey) return;
@@ -95,13 +111,12 @@ export function createPrefetcher(getState, post, onRouteChange) {
   }
 
   function notifyRoute() {
+    const cur = getRouteState();
+    if (!cur.key || cur.key === lastRouteKey) return;
+    lastRouteKey = cur.key;
     lastPrefetchKey = '';
     try {
-      const curPath = typeof location !== 'undefined' ? String(location.pathname || '') : '';
-      if (curPath && curPath !== lastRoutePath) {
-        lastRoutePath = curPath;
-        post({ type: 'routeChange', token: getState().token, path: curPath });
-      }
+      post({ type: 'routeChange', token: getState().token, path: cur.path, search: cur.search });
     } catch (e) {}
     if (typeof onRouteChange === 'function') {
       try {
@@ -115,11 +130,19 @@ export function createPrefetcher(getState, post, onRouteChange) {
     // 持续轮询：切集随时可能发生。代价极低 —— 命中 lastPrefetchKey 就直接 return
     setInterval(tryPrefetch, 1200);
 
-    // 仅包 pushState，不包 replaceState（后者切画质/进度时高频调用）
+    // 监听 pushState 与 replaceState（notifyRoute 仅在 path / ?bvid / ?p 变化时动作，忽略进度/追踪参数）
     const origPush = history.pushState;
     if (typeof origPush === 'function') {
       history.pushState = function () {
         const r = origPush.apply(this, arguments);
+        notifyRoute();
+        return r;
+      };
+    }
+    const origReplace = history.replaceState;
+    if (typeof origReplace === 'function') {
+      history.replaceState = function () {
+        const r = origReplace.apply(this, arguments);
         notifyRoute();
         return r;
       };

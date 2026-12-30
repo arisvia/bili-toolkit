@@ -2605,6 +2605,168 @@ console.log('\n[36] POST -403 退回保留同源 CSRF、estg*/.cn CDN 评分、l
   );
 }
 
+console.log('\n[22] SPA routeChange 身份保留、resolveLiveMedia 兜底与 prefetch 隔离（含 coalesce）');
+{
+  const bundleRes = await esbuild.build({
+    stdin: {
+      contents: `
+        export { handleRequest, prefetch, resetCache } from './src/core/proxy.js';
+        export { setCurrentMedia, clearCurrentMediaIfMismatch, resolveLiveMedia, stats } from './src/core/log.js';
+      `,
+      resolveDir: ROOT,
+      loader: 'js'
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'neutral',
+    target: 'es2022',
+    write: false,
+    logLevel: 'silent'
+  });
+  const loadBoth = (ctx) => {
+    const mod = { exports: {} };
+    vm.runInNewContext(`(function(module, exports){${bundleRes.outputFiles[0].text}})`, ctx)(
+      mod,
+      mod.exports
+    );
+    return mod.exports;
+  };
+
+  // (a) clearCurrentMediaIfMismatch 保留目标路由、清理跨 BV / 首页 / 分P 冲突
+  const ctxA = makeContext();
+  const bothA = loadBoth(ctxA);
+  bothA.setCurrentMedia(
+    'video-playurl',
+    { quality: 120, videoStreams: [{ id: 120, width: 3840, height: 2160 }], formats: [120] },
+    false,
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1NEXT22222&cid=2002'
+  );
+  check(
+    'setCurrentMedia 记录 bvid 与 cid',
+    bothA.stats.current.bvid === 'BV1NEXT22222' && bothA.stats.current.cid === '2002',
+    bothA.stats.current
+  );
+  check(
+    'routeChange 抵达 BV2 时保留刚到达的 BV2 stats.current',
+    bothA.clearCurrentMediaIfMismatch({ path: '/video/BV1NEXT22222', search: '' }) === false &&
+      bothA.stats.current !== null
+  );
+  check(
+    '同 BV 多 P 路由 cid 一致时保留 stats.current',
+    bothA.clearCurrentMediaIfMismatch({ path: '/video/BV1NEXT22222', search: '?p=2', cid: '2002' }) ===
+      false && bothA.stats.current !== null
+  );
+  check(
+    '同 BV 多 P 路由 cid 不一致时清空旧 stats.current',
+    bothA.clearCurrentMediaIfMismatch({ path: '/video/BV1NEXT22222', search: '?p=3', cid: '3003' }) ===
+      true && bothA.stats.current === null
+  );
+  bothA.setCurrentMedia(
+    'video-playurl',
+    { quality: 120, videoStreams: [{ id: 120 }], formats: [120] },
+    false,
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1NEXT22222&cid=2002'
+  );
+  check(
+    'routeChange 切到 BV3 时清空 BV2 stats.current',
+    bothA.clearCurrentMediaIfMismatch({ path: '/video/BV1OTHR33333', search: '' }) === true &&
+      bothA.stats.current === null
+  );
+  bothA.setCurrentMedia(
+    'video-playurl',
+    { quality: 120, videoStreams: [{ id: 120 }], formats: [120] },
+    false,
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1OTHR33333&cid=3003'
+  );
+  check(
+    'routeChange 回到首页 / 时清空 stats.current',
+    bothA.clearCurrentMediaIfMismatch({ path: '/', search: '' }) === true && bothA.stats.current === null
+  );
+
+  // (b) resolveLiveMedia(null, snap) 兜底与空闲返回 null
+  check('stats.current 与 snap 均为空时返回 null', bothA.resolveLiveMedia(null, {}) === null);
+  const synth = bothA.resolveLiveMedia(null, {
+    quality: 120,
+    width: 3840,
+    height: 2160,
+    kbps: 5800,
+    cdnHost: 'cn-sccd-ct-02-07',
+    cdnScore: 0,
+    audioId: 30280,
+    audioKbps: 198,
+    playStreams: []
+  });
+  check(
+    'stats.current 为空但播放器活跃时兜底合成实时信息',
+    synth &&
+      synth.endpoint === 'player-snapshot' &&
+      synth.quality === 120 &&
+      synth.kbps === 5800 &&
+      synth.audioLabel === '192K · 198k' &&
+      synth.codec === null,
+    synth
+  );
+
+  // (c) prefetch 不污染 stats.current / stats.proxyOk / stats.cacheServed，且 coalesced 真实请求会正常记录
+  calls.length = 0;
+  replies.clear();
+  const ctxP = makeContext();
+  ctxP.GM_setValue('b.cookie', B_COOKIE);
+  replies.set('https://api.bilibili.com/x/player/wbi/playurl', () => ({
+    text: JSON.stringify({
+      code: 0,
+      data: {
+        quality: 120,
+        dash: {
+          video: [
+            {
+              id: 120,
+              codecid: 12,
+              bandwidth: 8000000,
+              width: 3840,
+              height: 2160,
+              baseUrl: 'https://upos-sz-mirrorali.bilivideo.com/4k.m4s'
+            }
+          ],
+          audio: [{ id: 30280, bandwidth: 192000, baseUrl: 'https://upos-sz-mirrorali.bilivideo.com/a.m4s' }]
+        }
+      }
+    })
+  }));
+  const bothP = loadBoth(ctxP);
+  const pfUrl =
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1PFONLY1111&cid=888&qn=127&fnval=4048&fourk=1';
+  await bothP.prefetch(pfUrl, 'GET', '', {});
+  check(
+    '单独 prefetch 完成不写入 stats.current 也不计入 proxyOk / cacheServed',
+    bothP.stats.current === null && bothP.stats.proxyOk === 0 && bothP.stats.cacheServed === 0,
+    { cur: bothP.stats.current, ok: bothP.stats.proxyOk, cache: bothP.stats.cacheServed }
+  );
+  // 再次 prefetch 命中缓存，仍不计入 cacheServed 或写入 stats.current
+  await bothP.prefetch(pfUrl, 'GET', '', {});
+  check(
+    'prefetch 命中缓存仍不污染 stats.current / cacheServed',
+    bothP.stats.current === null && bothP.stats.cacheServed === 0,
+    { cur: bothP.stats.current, cache: bothP.stats.cacheServed }
+  );
+  // 在途 coalescing：prefetch 先发，真实 req 合并到同一个 Promise 上
+  bothP.resetCache();
+  const coalUrl =
+    'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1COAL222222&cid=999&qn=127&fnval=4048&fourk=1';
+  const pPrefetch = bothP.prefetch(coalUrl, 'GET', '', {});
+  const pReal = bothP.handleRequest({ url: coalUrl, method: 'GET', headers: {} });
+  const [, realRes] = await Promise.all([pPrefetch, pReal]);
+  check(
+    '真实 req 合并到在途 prefetch 后正常写入 stats.current 与 proxyOk',
+    !realRes.passthrough &&
+      bothP.stats.proxyOk === 1 &&
+      bothP.stats.current &&
+      bothP.stats.current.bvid === 'BV1COAL222222' &&
+      bothP.stats.current.cid === '999',
+    { ok: bothP.stats.proxyOk, cur: bothP.stats.current }
+  );
+}
+
 console.log('');
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);

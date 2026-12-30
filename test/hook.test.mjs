@@ -911,18 +911,47 @@ console.log('\n[18] 首页在开启 region 时同样直通 localTarget（nav 不
   homeEnv.win.__teardown();
 }
 
-console.log('\n[19] SPA pushState 切换路径时主动发送 routeChange 清理旧流导出');
+console.log('\n[19] SPA pushState / replaceState 路由变化与 routeChange 精确触发');
 {
   const routeEvents = [];
+  const prefetches = [];
   const env = makeEnv({ hidePlayinfo: true, canBorrow: true, prefetch: true });
   const origPost = env.win.postMessage;
   env.win.postMessage = (msg, target) => {
-    if (msg && msg.type === 'routeChange') routeEvents.push(msg.path);
+    if (msg && msg.type === 'routeChange') routeEvents.push({ path: msg.path, search: msg.search || '' });
+    if (msg && msg.type === 'prefetch') prefetches.push(msg.url);
     return origPost(msg, target);
   };
   env.win.location.pathname = '/video/BV1SECOND9999';
-  env.win.history.pushState({}, '', '/video/BV1SECOND9999');
-  check('pushState 变更路径触发 routeChange', routeEvents.includes('/video/BV1SECOND9999'), routeEvents);
+  env.win.location.search = '?p=1';
+  env.win.history.pushState({}, '', '/video/BV1SECOND9999?p=1');
+  check(
+    'pushState 变更路径触发 routeChange 并带 path/search',
+    routeEvents.length === 1 &&
+      routeEvents[0].path === '/video/BV1SECOND9999' &&
+      routeEvents[0].search === '?p=1',
+    routeEvents
+  );
+
+  // 同 BV 下 replaceState 仅改进度/追踪参数，不触发 routeChange 或重复预热
+  const rcBeforeTrack = routeEvents.length;
+  const pfBeforeTrack = prefetches.length;
+  env.win.location.search = '?p=1&t=30&vd_source=x';
+  env.win.history.replaceState({}, '', '/video/BV1SECOND9999?p=1&t=30&vd_source=x');
+  check(
+    'replaceState 仅改进度/追踪参数不触发 routeChange 或预热',
+    routeEvents.length === rcBeforeTrack && prefetches.length === pfBeforeTrack,
+    { routeEvents, prefetches }
+  );
+
+  // 同 BV 下 replaceState 切换 ?p=1 -> ?p=2，触发 routeChange
+  env.win.location.search = '?p=2';
+  env.win.history.replaceState({}, '', '/video/BV1SECOND9999?p=2');
+  check(
+    'replaceState 切换 ?p=1 -> ?p=2 触发 routeChange',
+    routeEvents.length === rcBeforeTrack + 1 && routeEvents[routeEvents.length - 1].search === '?p=2',
+    routeEvents
+  );
   env.win.__teardown();
 }
 

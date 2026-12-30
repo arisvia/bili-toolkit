@@ -62,6 +62,78 @@ export function clearCurrentMedia() {
   stats.current = null;
 }
 
+/** 从 playurl / 页面 URL 提取媒体身份标识（bvid / aid / cid / epId） */
+export function extractMediaIdentity(rawUrl) {
+  const out = { bvid: '', aid: '', cid: '', epId: '' };
+  if (!rawUrl || typeof rawUrl !== 'string') return out;
+  try {
+    const u = new URL(rawUrl, 'https://api.bilibili.com');
+    const sp = u.searchParams;
+    const bvMatch = u.pathname.match(/(BV[0-9a-zA-Z]{10})/i);
+    const epMatch = u.pathname.match(/\/ep(\d+)/i);
+    out.bvid = sp.get('bvid') || (bvMatch ? bvMatch[1] : '');
+    out.aid = sp.get('avid') || sp.get('aid') || '';
+    out.cid = sp.get('cid') || '';
+    out.epId = sp.get('ep_id') || (epMatch ? epMatch[1] : '');
+  } catch {}
+  return out;
+}
+
+/** 从页面路由（path + search）提取视频 / 番剧 / 分 P 标识 */
+export function extractRouteIdentity(path, search) {
+  const p = String(path || '');
+  const s = String(search || '');
+  const bvMatch = p.match(/(BV[0-9a-zA-Z]{10})/i);
+  const epMatch = p.match(/\/ep(\d+)/i);
+  let spBvid = '';
+  let pageIndex = 0;
+  try {
+    const sp = new URLSearchParams(s);
+    const rawBv = sp.get('bvid') || '';
+    if (rawBv) spBvid = rawBv;
+    const pRaw = sp.get('p');
+    if (pRaw && /^\d+$/.test(pRaw)) pageIndex = parseInt(pRaw, 10) || 0;
+  } catch {}
+  return {
+    bvid: bvMatch ? bvMatch[1] : spBvid,
+    epId: epMatch ? epMatch[1] : '',
+    pageIndex
+  };
+}
+
+/** 仅在当前 stats.current 与目标路由不匹配时清空（避免 pre-pushState playurl 被后到 routeChange 误清） */
+export function clearCurrentMediaIfMismatch(route = {}) {
+  if (!stats.current) return false;
+  const { bvid: targetBvid, epId: targetEpId } = extractRouteIdentity(route.path, route.search);
+  const targetCid = String(route.cid || '');
+  if (!targetBvid && !targetEpId) {
+    clearCurrentMedia();
+    return true;
+  }
+  if (targetBvid) {
+    if (stats.current.bvid) {
+      if (stats.current.bvid.toLowerCase() !== targetBvid.toLowerCase()) {
+        clearCurrentMedia();
+        return true;
+      }
+      if (targetCid && stats.current.cid && String(stats.current.cid) !== targetCid) {
+        clearCurrentMedia();
+        return true;
+      }
+      return false;
+    }
+    if (targetCid && stats.current.cid && String(stats.current.cid) === targetCid) return false;
+    clearCurrentMedia();
+    return true;
+  }
+  if (targetEpId) {
+    if (stats.current.epId && String(stats.current.epId) === String(targetEpId)) return false;
+    clearCurrentMedia();
+    return true;
+  }
+  return false;
+}
+
 const CODEC_NAME = { 7: 'AVC', 12: 'HEVC', 13: 'AV1' };
 const AUDIO_ID_NAME = {
   30216: '64K',
@@ -154,7 +226,7 @@ function normalizeHost(rawHost) {
 }
 
 /** 记录一次播放流信息；cache=true 表示来自缓存而非新请求 */
-export function setCurrentMedia(epId, summary, cache) {
+export function setCurrentMedia(epId, summary, cache, requestUrl = '') {
   const vids = (summary && summary.videoStreams) || [];
   if (
     !String(epId || '').startsWith('live') &&
@@ -165,6 +237,7 @@ export function setCurrentMedia(epId, summary, cache) {
   ) {
     return;
   }
+  const mediaId = extractMediaIdentity(requestUrl);
   const maxVidQuality = vids.reduce((m, v) => Math.max(m, v.id || 0), 0);
   const summaryQ = summary && summary.quality !== undefined ? summary.quality : null;
   const maxQuality = maxVidQuality > 0 ? Math.max(maxVidQuality, summaryQ || 0) : summaryQ;
@@ -184,6 +257,10 @@ export function setCurrentMedia(epId, summary, cache) {
   stats.current = {
     at: Date.now(),
     endpoint: epId,
+    bvid: mediaId.bvid,
+    aid: mediaId.aid,
+    cid: mediaId.cid,
+    epId: mediaId.epId,
     quality: q,
     maxQuality,
     fromCache: !!cache,
@@ -359,13 +436,55 @@ export function readPlayerSnapshot() {
   return out;
 }
 
+function formatAudioLabel(aId, aKbps, fallbackBw) {
+  const baseAudio = AUDIO_ID_NAME[aId] || (fallbackBw ? Math.round(fallbackBw / 1000) + 'k' : '');
+  if (baseAudio && aKbps > 0) return `${baseAudio} · ${aKbps}k`;
+  if (baseAudio) return baseAudio;
+  if (aKbps > 0) return `${aKbps}k`;
+  return '';
+}
+
 /** 融合接口捕获的流清单与播放器实时状态，得到与 B 站统计信息一致的当前播放快照 */
 export function resolveLiveMedia(current = stats.current, snap = readPlayerSnapshot()) {
-  if (!current) return null;
   const s = snap || {};
+  const playStreams = Array.isArray(s.playStreams) ? s.playStreams : [];
+  if (!current) {
+    const hasLive = s.quality > 0 || playStreams.length > 0;
+    if (!hasLive) return null;
+    const liveVideo = playStreams.find((ps) => !ps.isAudioHint) || null;
+    const liveAudio = playStreams.find((ps) => ps.isAudioHint) || null;
+    const playingQ = s.quality > 0 ? s.quality : null;
+    const stdRes = playingQ && STD_RESOLUTION[playingQ] ? STD_RESOLUTION[playingQ] : null;
+    const width = s.width || (stdRes ? stdRes[0] : null);
+    const height = s.height || (stdRes ? stdRes[1] : null);
+    const kbps = s.kbps > 0 ? s.kbps : liveVideo && liveVideo.kbps > 0 ? liveVideo.kbps : null;
+    const cdnHost = s.cdnHost || (liveVideo && liveVideo.cdnHost) || '';
+    const cdnScore =
+      s.cdnScore !== null && s.cdnScore !== undefined
+        ? s.cdnScore
+        : liveVideo && liveVideo.cdnScore !== null && liveVideo.cdnScore !== undefined
+          ? liveVideo.cdnScore
+          : null;
+    const aId = (liveAudio && liveAudio.audioIdHint) || s.audioId || 0;
+    const aKbps = (liveAudio && liveAudio.kbps > 0 ? liveAudio.kbps : 0) || s.audioKbps || 0;
+    return {
+      at: Date.now(),
+      endpoint: 'player-snapshot',
+      quality: playingQ,
+      maxQuality: playingQ,
+      fromCache: false,
+      width,
+      height,
+      codec: s.codec || null,
+      kbps,
+      audioLabel: formatAudioLabel(aId, aKbps, 0),
+      cdnHost,
+      cdnScore,
+      formats: []
+    };
+  }
   const tracks = Array.isArray(current.tracks) ? current.tracks : [];
   const audioTracks = Array.isArray(current.audioTracks) ? current.audioTracks : [];
-  const playStreams = Array.isArray(s.playStreams) ? s.playStreams : [];
   const maxQuality = current.maxQuality || current.quality || null;
 
   const liveVideo =
@@ -438,12 +557,8 @@ export function resolveLiveMedia(current = stats.current, snap = readPlayerSnaps
     (matchedAudio && Number(matchedAudio.id)) || (liveAudio && liveAudio.audioIdHint) || s.audioId || 0;
   const aKbps = (liveAudio && liveAudio.kbps > 0 ? liveAudio.kbps : 0) || s.audioKbps || 0;
   if (aId || aKbps > 0) {
-    const baseAudio =
-      AUDIO_ID_NAME[aId] ||
-      (matchedAudio && matchedAudio.bandwidth ? Math.round(matchedAudio.bandwidth / 1000) + 'k' : '');
-    if (baseAudio && aKbps > 0) audioLabel = `${baseAudio} · ${aKbps}k`;
-    else if (baseAudio) audioLabel = baseAudio;
-    else if (aKbps > 0) audioLabel = `${aKbps}k`;
+    const formatted = formatAudioLabel(aId, aKbps, matchedAudio && matchedAudio.bandwidth);
+    if (formatted) audioLabel = formatted;
   }
 
   return {

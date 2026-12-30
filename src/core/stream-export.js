@@ -1,5 +1,5 @@
 /** 只读内存流导出：DASH/durl 解析、页面分 P 识别与 FFmpeg/Aria2 命令生成（直链不落盘不进日志）。 */
-import { STD_RESOLUTION, QUALITY_NAME, codecName } from './log.js';
+import { STD_RESOLUTION, QUALITY_NAME, codecName, extractRouteIdentity } from './log.js';
 
 const DEFAULT_REFERER = 'https://www.bilibili.com/';
 const EMPTY_MEDIA = Object.freeze({
@@ -223,8 +223,13 @@ export function detectPlayingVideo() {
     if (epMatch && epMatch[1]) epId = epMatch[1];
     try {
       if (location.href) {
-        const p = new URL(location.href).searchParams.get('p');
+        const sp = new URL(location.href).searchParams;
+        const p = sp.get('p');
         if (p && /^\d+$/.test(p)) pageIndex = parseInt(p, 10);
+        if (!bvid) {
+          const spBv = sp.get('bvid') || '';
+          if (/^BV[0-9a-zA-Z]{10}$/i.test(spBv)) bvid = spBv;
+        }
       }
     } catch {
       /* ignore */
@@ -457,10 +462,16 @@ export function recordMediaStreams(endpointId, jsonTextOrObj, requestUrl) {
     }
 
     const playing = detectPlayingVideo();
-    if (!epId && playing.epId) epId = playing.epId;
-    if (!bvid && !epId && playing.bvid) bvid = playing.bvid;
-    let pageIndex = playing.pageIndex || 1;
-    let partTitle = playing.partTitle || '';
+    const crossBvid = !!(bvid && playing.bvid && bvid.toLowerCase() !== playing.bvid.toLowerCase());
+    const crossEp = !!(epId && playing.epId && String(epId) !== String(playing.epId));
+    const crossVideo = crossBvid || crossEp;
+
+    if (!crossVideo) {
+      if (!epId && playing.epId) epId = playing.epId;
+      if (!bvid && !epId && playing.bvid) bvid = playing.bvid;
+    }
+    let pageIndex = crossVideo ? 1 : playing.pageIndex || 1;
+    let partTitle = crossVideo ? '' : playing.partTitle || '';
 
     const knownPages = getKnownPages(bvid);
     if (cid && knownPages.length > 0) {
@@ -473,6 +484,7 @@ export function recordMediaStreams(endpointId, jsonTextOrObj, requestUrl) {
 
     // 防止高分集切换期间，第 1 集迟到预热包覆盖当前分 P 的流列表
     if (
+      !crossVideo &&
       playing.pageIndex > 1 &&
       pageIndex === 1 &&
       bvid &&
@@ -483,7 +495,7 @@ export function recordMediaStreams(endpointId, jsonTextOrObj, requestUrl) {
       return currentMedia;
     }
 
-    if (!cid && playing.cid && (!epId || epId === playing.epId)) cid = playing.cid;
+    if (!crossVideo && !cid && playing.cid && (!epId || epId === playing.epId)) cid = playing.cid;
     const { videoTracks, audioTracks } = parseDashTracks(src.dash);
     const durlTracks = [];
     if (Array.isArray(src.durl)) {
@@ -502,13 +514,16 @@ export function recordMediaStreams(endpointId, jsonTextOrObj, requestUrl) {
 
     // 避免跨视频/切番剧页时把上一个视频的 bvid 或 cid 残留到新流上
     const sameIdentity =
-      (bvid && bvid === currentMedia.bvid) ||
-      (epId && epId === currentMedia.epId) ||
-      (!bvid && !epId && cid && cid === currentMedia.cid);
+      !crossVideo &&
+      ((bvid && bvid === currentMedia.bvid) ||
+        (epId && epId === currentMedia.epId) ||
+        (!bvid && !epId && cid && cid === currentMedia.cid));
     const nextBvid = bvid || (sameIdentity ? currentMedia.bvid : '');
     const nextCid = cid || (sameIdentity ? currentMedia.cid : '');
     const nextEpId = epId || (sameIdentity ? currentMedia.epId : '');
-    const title = getPageVideoTitle({ bvid: nextBvid, cid: nextCid, epId: nextEpId, pageIndex, partTitle });
+    const title = crossVideo
+      ? sanitizeFilename(bvid || (epId ? 'ep' + epId : 'bilibili_video'))
+      : getPageVideoTitle({ bvid: nextBvid, cid: nextCid, epId: nextEpId, pageIndex, partTitle });
 
     currentMedia = {
       bvid: nextBvid,
@@ -585,6 +600,73 @@ export function getAria2Command({
     return `aria2c -c -s16 -x16 --referer="${ref}" -o "${escapeShellArg(durlFilename)}" "${dUrl}"`;
   }
   return '';
+}
+
+/** 在 pushState 完成且新页面标题就绪后，刷新 pre-pushState 阶段暂存的 BV/ep 标题 */
+export function refreshCurrentMediaTitle() {
+  if (!currentMedia || (!currentMedia.videoTracks.length && !currentMedia.durlTracks.length)) return false;
+  if (typeof location === 'undefined') return false;
+  const route = extractRouteIdentity(location.pathname, location.search);
+  const bvidMatched = !!(
+    route.bvid &&
+    currentMedia.bvid &&
+    route.bvid.toLowerCase() === currentMedia.bvid.toLowerCase()
+  );
+  const epMatched = !!(route.epId && currentMedia.epId && String(route.epId) === String(currentMedia.epId));
+  if (!bvidMatched && !epMatched) return false;
+  const playing = detectPlayingVideo();
+  const samePlayingBv =
+    playing.bvid && currentMedia.bvid && playing.bvid.toLowerCase() === currentMedia.bvid.toLowerCase();
+  const nextTitle = getPageVideoTitle({
+    bvid: currentMedia.bvid,
+    cid: currentMedia.cid,
+    epId: currentMedia.epId,
+    pageIndex: currentMedia.pageIndex,
+    partTitle: currentMedia.partTitle || (samePlayingBv ? playing.partTitle : '')
+  });
+  if (nextTitle && nextTitle !== currentMedia.title) {
+    currentMedia = { ...currentMedia, title: nextTitle };
+    notifyUpdate();
+    return true;
+  }
+  return false;
+}
+
+/** 仅在当前流快照与目标路由不匹配时重置（避免 pre-pushState playurl 被后到 routeChange 误清） */
+export function resetStreamExportIfMismatch(route = {}) {
+  if (
+    !currentMedia.videoTracks.length &&
+    !currentMedia.audioTracks.length &&
+    !currentMedia.durlTracks.length
+  ) {
+    return false;
+  }
+  const { bvid: targetBvid, epId: targetEpId } = extractRouteIdentity(route.path, route.search);
+  const targetCid = String(route.cid || '');
+  if (!targetBvid && !targetEpId) {
+    resetStreamExport();
+    return true;
+  }
+  if (targetBvid) {
+    if (currentMedia.bvid && currentMedia.bvid.toLowerCase() === targetBvid.toLowerCase()) {
+      if (targetCid && currentMedia.cid && String(currentMedia.cid) !== targetCid) {
+        resetStreamExport();
+        return true;
+      }
+      return false;
+    }
+    if (!currentMedia.bvid && targetCid && currentMedia.cid && String(currentMedia.cid) === targetCid) {
+      return false;
+    }
+    resetStreamExport();
+    return true;
+  }
+  if (targetEpId) {
+    if (currentMedia.epId && String(currentMedia.epId) === String(targetEpId)) return false;
+    resetStreamExport();
+    return true;
+  }
+  return false;
 }
 
 /** 重置仅内存的当前流快照（主要供测试使用）。 */
