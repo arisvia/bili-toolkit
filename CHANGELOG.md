@@ -3,6 +3,12 @@
 本项目所有显著变更均记录于此文件。
 版本格式遵循 [语义化版本 2.0.0 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v1.6.3] - 2026-12-31
+
+### 修复与优化
+- **同号轮换后自动补刷 `checkedAt`**：`syncBrowserCredsIntoPool()` 在池内 `SESSDATA` 与浏览器一致且条目处于 `invalid`、未探测（`checkedAt === 0`）或超过 24h 时，直接复用本次 `nav` 响应调用 `markProbed()` 刷新探测时间（零额外请求）；资料与时间均新鲜时保持零写入。`poolFingerprint` 同步纳入 `stale` 与 `!!checkedAt`，使面板卡片立即清除「待刷新」标签。
+- **重探前先同步浏览器凭据并提示 HttpOnly 漂移**：`reprobe()` 与 `reprobeAll()` 在重探当前浏览器同 `mid` 账号前先执行 `syncBrowserSessionToPool()`；可读 HttpOnly 时自动改用同步后的新 `id` 探测并在 `doRecheck` 触发 `afterChange(true)`；不可读 HttpOnly 且 `bili_jct` 漂移时保留池内旧凭据，并在单条/批量重探结果中给出黄色警告提示。
+
 ## [v1.6.2] - 2026-12-31
 
 ### 新增与优化
