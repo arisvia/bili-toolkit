@@ -3,6 +3,18 @@
 本项目所有显著变更均记录于此文件。
 版本格式遵循 [语义化版本 2.0.0 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v1.6.2] - 2026-12-31
+
+### 新增与优化
+- **新增播放器「音量均衡」3 档控制**：支持 `默认 / 关 / 开`，写入 `bpx_player_profile` 并通过 BUI 开关扫描与懒加载事件委托实现双向同步，支持跨标签页同步与加密备份迁移。
+- **增强「自动连播」末 P 判定与双向同步**：通过 `unsafeWindow` 读取多 P 与合集状态，补齐番剧与 `/list/` 路径判定，优先 `?p=` 避免 SPA 切 P 竞态；拆分推荐连播开关与 `.continuous-btn` 选集开关，片尾取消按钮增加可见性守卫；保持默认态零监听不劫持，`handoff=1`（单集循环）自动释放回 `default`。
+- **优化默认布局运行期热切**：支持 `wide` ↔ `web` 热切换，同时保留首屏防覆盖与 `full` / `mini` 防打断保护。
+
+### 修复
+- **修复延迟就绪崩溃**：恢复 `src/index.js` 中遗漏的 `initialConfigReady` 声明，修复 GM 存储延迟就绪或首屏添加账号时抛出的 `ReferenceError`。
+- **修复备份导入未即时生效**：`runBackupImport` 勾选应用设置时立即调用 `syncFeatures()`，无需手动刷新当前标签页。
+- **修复 Shadow DOM 快捷键误触与临时倍速覆盖**：播放器快捷键与面板 `Alt+Shift+B` 改用 `composedPath()` 穿透 Shadow DOM 识别输入框；新增 `ArrowRight` 长按守卫，防止临时倍速覆盖已存 `b.savedSpeed`。
+
 ## [v1.6.1] - 2026-12-30
 
 ### 修复与优化
