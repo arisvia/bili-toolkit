@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
@@ -260,6 +260,21 @@
         chk('自动连播已存为 off', window.__GM['b.autoNext'] === 'off', window.__GM['b.autoNext']);
         autoNextSeg.querySelectorAll('button')[0].click();
         chk('自动连播可切回 default', window.__GM['b.autoNext'] === 'default', window.__GM['b.autoNext']);
+        const volumeBalanceSeg = enhSegs.find(
+          (s) =>
+            Array.from(s.children).some((c) => c.textContent === '关') &&
+            s.parentElement?.textContent?.includes('音量均衡')
+        );
+        volumeBalanceSeg.querySelectorAll('button')[1].click();
+        chk('音量均衡已存为 off', window.__GM['b.volumeBalance'] === 'off', window.__GM['b.volumeBalance']);
+        volumeBalanceSeg.querySelectorAll('button')[2].click();
+        chk('音量均衡已存为 on', window.__GM['b.volumeBalance'] === 'on', window.__GM['b.volumeBalance']);
+        volumeBalanceSeg.querySelectorAll('button')[0].click();
+        chk(
+          '音量均衡可切回 default',
+          window.__GM['b.volumeBalance'] === 'default',
+          window.__GM['b.volumeBalance']
+        );
         const feedSeg = enhSegs.find((s) =>
           Array.from(s.children).some((c) => c.textContent === '匿名去茧房')
         );

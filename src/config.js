@@ -33,6 +33,7 @@ export const DEFAULTS = {
   noMiniPlayer: false,
   skipCharge: false,
   autoNext: 'default',
+  volumeBalance: 'default',
   showIpLocation: false,
   feedMode: 'off'
 };
@@ -40,6 +41,7 @@ export const DEFAULTS = {
 export const BORROW_SCOPES = ['all', 'ogv', 'video'];
 export const PLAYER_LAYOUTS = ['off', 'wide', 'web'];
 export const AUTO_NEXT_MODES = ['default', 'list', 'off'];
+export const VOLUME_BALANCE_MODES = ['default', 'off', 'on'];
 export const FEED_MODES = ['off', 'anon'];
 export const AUDIO_PREFS = ['hi', 'auto', 'nodolby'];
 export const CDN_MODES = ['off', 'auto', 'ali', 'cos', 'hw'];

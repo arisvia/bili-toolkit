@@ -11,6 +11,7 @@ import { syncPlayerUx, onPlayerRouteChange } from './player-ux.js';
 let initialized = false;
 let bootFeedRefreshed = false;
 let feedTimer = null;
+let onExternalSync = null;
 
 function isHomePage(loc) {
   const l = loc || (typeof location !== 'undefined' ? location : null);
@@ -59,13 +60,17 @@ export function syncFeatures() {
     noMiniPlayer: store.isNoMiniPlayer()
   });
   syncCommentIp(store.isShowIpLocation());
-  syncPlayerUx({
-    playerLayout: store.getPlayerLayout(),
-    autoNext: store.getAutoNext(),
-    rememberSpeed: store.isRememberSpeed(),
-    playerHotkeys: store.isPlayerHotkeys(),
-    skipCharge: store.isSkipCharge()
-  });
+  syncPlayerUx(
+    {
+      playerLayout: store.getPlayerLayout(),
+      autoNext: store.getAutoNext(),
+      volumeBalance: store.getVolumeBalance(),
+      rememberSpeed: store.isRememberSpeed(),
+      playerHotkeys: store.isPlayerHotkeys(),
+      skipCharge: store.isSkipCharge()
+    },
+    onExternalSync ? { onSync: onExternalSync } : undefined
+  );
 }
 
 /** Handle SPA route transitions reported by the main-world hook. */
@@ -76,7 +81,8 @@ export function onFeatureRouteChange() {
 }
 
 /** Initialize enhancement modules once during boot. */
-export function initFeatures() {
+export function initFeatures(onSync) {
+  if (typeof onSync === 'function') onExternalSync = onSync;
   if (initialized) return;
   initialized = true;
   syncFeatures();

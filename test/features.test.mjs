@@ -586,7 +586,7 @@ console.log('\n[4] player-ux');
     closest: () => null
   };
   autoDoc.selectors.set(
-    '.next-play .switch-button.on, .next-play .switch-btn.on, .auto-play .switch-btn.on, .continuous-btn .switch-btn.on',
+    '.next-play .switch-button.on, .next-play .switch-btn.on, .auto-play .switch-btn.on',
     {
       click() {
         swClicks++;
@@ -630,7 +630,404 @@ console.log('\n[4] player-ux');
   if (endVideo._ev.ended) endVideo._ev.ended();
   check('off 模式播完点击取消', cancelClicks === 2);
 
+  // list 模式在多P最后一P时自动切 handoff=2 并在播完时点击取消
+  autoDoc.selectors.set('.video-pod__item', [
+    { className: 'video-pod__item' },
+    { className: 'video-pod__item active' }
+  ]);
+  check('isLastPart 识别多P最后一P', mod.isLastPart(autoDoc, autoDoc.location) === true);
+  r2.checked = false;
+  mod.syncPlayerUx({ autoNext: 'list' }, { doc: autoDoc, loc: autoDoc.location, storage: fakeStorage });
+  check('list 模式最后一P时 DOM 切到 handoff=2', r2.checked === true);
+  if (endVideo._ev.ended) endVideo._ev.ended();
+  check('list 模式最后一P播完点击取消', cancelClicks === 3);
+
+  // 反向同步：手动改 B 站 handoff 单选框同步回面板
+  const syncEvents = [];
+  const r0Listeners = [];
+  const r2Listeners = [];
+  r0.value = '0';
+  r2.value = '2';
+  r0.addEventListener = (t, fn) => t === 'change' && r0Listeners.push(fn);
+  r2.addEventListener = (t, fn) => t === 'change' && r2Listeners.push(fn);
+  autoDoc.selectors.set('.bpx-player-ctrl-setting-handoff-content input.bui-radio-input', [r0, r2]);
+  autoDoc.selectors.set('.video-pod__item', [
+    { className: 'video-pod__item active' },
+    { className: 'video-pod__item' }
+  ]);
+  mod.syncPlayerUx(
+    { autoNext: 'list' },
+    { doc: autoDoc, loc: autoDoc.location, storage: fakeStorage, onSync: (k, v) => syncEvents.push([k, v]) }
+  );
+  check('程序主动切换不触发反向同步', syncEvents.length === 0);
+  r2.checked = true;
+  for (const fn of r2Listeners) fn();
+  check(
+    '手动切 B 站播完暂停同步回 store 与回调',
+    gm.get('b.autoNext') === 'off' && syncEvents[0]?.[1] === 'off',
+    [gm.get('b.autoNext'), syncEvents]
+  );
+
+  // 音量均衡：storage + DOM + 双向同步
+  const volListeners = [];
+  let volClicks = 0;
+  const volInput = {
+    tagName: 'INPUT',
+    checked: true,
+    click() {
+      volClicks++;
+      this.checked = !this.checked;
+      for (const fn of volListeners) fn();
+    },
+    closest: () => null,
+    addEventListener(t, fn) {
+      if (t === 'change') volListeners.push(fn);
+    }
+  };
+  autoDoc.selectors.set(
+    '.bpx-player-ctrl-setting-volumebalance input, .bpx-player-ctrl-setting-volume-balance input, .bpx-player-ctrl-setting-loudness input',
+    volInput
+  );
+  check(
+    'applyVolumeBalanceStorage off 写入 bpx_player_profile.media.volumeBalance=false',
+    mod.applyVolumeBalanceStorage('off', fakeStorage) === true &&
+      JSON.parse(lsData.get('bpx_player_profile')).media.volumeBalance === false
+  );
+  mod.syncPlayerUx(
+    { autoNext: 'off', volumeBalance: 'off' },
+    { doc: autoDoc, loc: autoDoc.location, storage: fakeStorage, onSync: (k, v) => syncEvents.push([k, v]) }
+  );
+  check(
+    '音量均衡 off 自动取消勾选且不触发反向回写',
+    volClicks === 1 && volInput.checked === false && syncEvents.length === 1
+  );
+  volInput.checked = true;
+  for (const fn of volListeners) fn();
+  check(
+    '手动开启 B 站音量均衡反向同步回面板',
+    gm.get('b.volumeBalance') === 'on' &&
+      syncEvents[syncEvents.length - 1]?.[0] === 'volumeBalance' &&
+      syncEvents[syncEvents.length - 1]?.[1] === 'on',
+    [gm.get('b.volumeBalance'), syncEvents]
+  );
+
   mod.resetPlayerUxForTest();
+
+  // [4b] Review 回归测试：unsafeWindow / 路由 / SPA 竞态 / 开关分离 / 零开销 / 委托 / 布局 / 临时倍速
+  {
+    const rxCode = await bundleCjs('src/features/player-ux.js');
+    const rxGm = new Map();
+    const fakeUnsafeWin = {
+      __INITIAL_STATE__: {
+        videoData: { bvid: 'BV1rx0000001', pages: [{ cid: 1 }, { cid: 2 }, { cid: 3 }] },
+        ugc_season: {
+          sections: [{ episodes: [{ bvid: 'BV1s00000001' }, { bvid: 'BV1s00000002' }] }]
+        }
+      }
+    };
+    const rx = loadInVm(rxCode, {
+      unsafeWindow: fakeUnsafeWin,
+      GM_getValue: (k, d) => (rxGm.has(k) ? rxGm.get(k) : d),
+      GM_setValue: (k, v) => rxGm.set(k, v)
+    });
+
+    // 1. isLastPart：unsafeWindow / stale bvid / ?p=N / bangumi / list / active attrs / ugc_season
+    const pDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/video/BV1rx0000001/', search: '' });
+    check(
+      'isLastPart 从 unsafeWindow 读取 pages（P1 非末P）',
+      rx.isLastPart(pDoc, { pathname: '/video/BV1rx0000001/', search: '?p=1' }) === false
+    );
+    check(
+      'isLastPart 从 unsafeWindow 读取 pages（P3 末P）',
+      rx.isLastPart(pDoc, { pathname: '/video/BV1rx0000001/', search: '?p=3' }) === true
+    );
+    check(
+      'isLastPart 拒绝不匹配的 stale bvid 状态',
+      rx.isLastPart(pDoc, { pathname: '/video/BV1other00001/', search: '?p=1' }) === true
+    );
+    pDoc.selectors.set('.video-pod__item', [
+      { className: 'video-pod__item is-active' },
+      { className: 'video-pod__item' },
+      { className: 'video-pod__item' }
+    ]);
+    check(
+      'isLastPart ?p=N 优先于未更新的旧 DOM active',
+      rx.isLastPart(pDoc, { pathname: '/video/BV1rx0000001/', search: '?p=3' }) === true
+    );
+    check(
+      'isLastPart 在仅靠 DOM 时识别 is-active / aria-current=page / data-playing',
+      rx.isLastPart(
+        {
+          querySelectorAll: (sel) =>
+            sel === '.video-pod__item'
+              ? [
+                  { className: 'video-pod__item' },
+                  {
+                    className: 'video-pod__item',
+                    getAttribute: (k) => (k === 'aria-current' ? 'page' : null)
+                  }
+                ]
+              : []
+        },
+        { pathname: '/video/BV1other00001/', search: '' },
+        null
+      ) === true &&
+        rx.isLastPart(
+          {
+            querySelectorAll: (sel) =>
+              sel === '.video-pod__item'
+                ? [
+                    { className: 'video-pod__item' },
+                    {
+                      className: 'video-pod__item',
+                      getAttribute: (k) => (k === 'data-playing' ? 'true' : null)
+                    }
+                  ]
+                : []
+          },
+          { pathname: '/video/BV1other00001/', search: '' },
+          null
+        ) === true
+    );
+    const emptyDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/bangumi/play/ep123/' });
+    check(
+      'isLastPart 番剧页无列表时保守返回 false',
+      rx.isLastPart(emptyDoc, { pathname: '/bangumi/play/ep123/', search: '' }, null) === false
+    );
+    const bgmDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/bangumi/play/ep123/' });
+    bgmDoc.selectors.set('.ep-item, [class*="numberListItem"], [class*="episode-item"]', [
+      { className: 'ep-item' },
+      { className: 'ep-item active' }
+    ]);
+    check(
+      'isLastPart 番剧页识别最后一集 .ep-item',
+      rx.isLastPart(bgmDoc, { pathname: '/bangumi/play/ep123/', search: '' }, null) === true
+    );
+    check(
+      'isLastPart /list/ 无列表时保守返回 false',
+      rx.isLastPart(emptyDoc, { pathname: '/list/ml123/', search: '' }, null) === false
+    );
+    const seasonDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/video/BV1s00000001/' });
+    check(
+      'isLastPart 识别 ugc_season 非末集与末集',
+      rx.isLastPart(seasonDoc, { pathname: '/video/BV1s00000001/', search: '' }) === false &&
+        rx.isLastPart(seasonDoc, { pathname: '/video/BV1s00000002/', search: '' }) === true
+    );
+
+    // 2. .continuous-btn 不被 applyAutoNextDom('list') 误点
+    let recSwClicks = 0;
+    let podSwClicks = 0;
+    const sepDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/video/BV1sep/', search: '' });
+    sepDoc.selectors.set(
+      '.next-play .switch-button.on, .next-play .switch-btn.on, .auto-play .switch-btn.on',
+      {
+        click: () => recSwClicks++
+      }
+    );
+    sepDoc.selectors.set('.continuous-btn .switch-btn', {
+      click: () => podSwClicks++
+    });
+    const sepR0 = {
+      checked: false,
+      click() {
+        this.checked = true;
+      },
+      closest: () => null
+    };
+    sepDoc.selectors.set('.bpx-player-ctrl-setting-handoff-content input.bui-radio-input[value="0"]', sepR0);
+    rx.applyAutoNextDom('list', sepDoc, sepDoc.location, null);
+    check(
+      'applyAutoNextDom list 仅点推荐连播开关不误点 .continuous-btn',
+      recSwClicks === 1 && podSwClicks === 0
+    );
+
+    // 3. 默认态零开销、不劫持；handoff=1 释放到 default；isTrusted=false 被忽略
+    const zDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/video/BV1zero/', search: '' });
+    let zr1Listeners = [];
+    const zr1 = {
+      value: '1',
+      checked: false,
+      matches: (s) => s.includes('bui-radio-input'),
+      addEventListener: (t, fn) => t === 'change' && zr1Listeners.push(fn)
+    };
+    let zVolListeners = [];
+    const zVol = {
+      tagName: 'INPUT',
+      type: 'checkbox',
+      checked: false,
+      addEventListener: (t, fn) => t === 'change' && zVolListeners.push(fn)
+    };
+    zDoc.selectors.set('.bpx-player-ctrl-setting-handoff-content input.bui-radio-input', [zr1]);
+    zDoc.selectors.set(
+      '.bpx-player-ctrl-setting-volumebalance input, .bpx-player-ctrl-setting-volume-balance input, .bpx-player-ctrl-setting-loudness input',
+      zVol
+    );
+    zDoc.selectors.set('video', {
+      videoWidth: 1280,
+      videoHeight: 720,
+      duration: 60,
+      currentTime: 0,
+      playbackRate: 1,
+      addEventListener() {}
+    });
+    rx.syncPlayerUx({ autoNext: 'default', volumeBalance: 'default' }, { doc: zDoc, loc: zDoc.location });
+    check(
+      '默认态不挂载全局 change/click 委托监听',
+      !zDoc._listeners.get('change')?.size && !zDoc._listeners.get('click')?.size
+    );
+    zDoc.dispatch('change', { target: zr1, isTrusted: true });
+    zDoc.dispatch('change', { target: zVol, isTrusted: true });
+    check(
+      '默认态手动改原生开关不劫持 store',
+      rxGm.get('b.autoNext') === undefined && rxGm.get('b.volumeBalance') === undefined
+    );
+
+    const zEvents = [];
+    rx.syncPlayerUx(
+      { autoNext: 'list', volumeBalance: 'off' },
+      { doc: zDoc, loc: zDoc.location, onSync: (k, v) => zEvents.push([k, v]) }
+    );
+    zr1.checked = true;
+    for (const fn of zr1Listeners) fn({ target: zr1, isTrusted: false });
+    check('isTrusted=false 合成事件不触发反向同步', rxGm.get('b.autoNext') === undefined);
+    for (const fn of zr1Listeners) fn({ target: zr1, isTrusted: true });
+    check('handoff=1 单集循环将 autoNext 释放回 default', rxGm.get('b.autoNext') === 'default');
+
+    // 4. findVolumeBalanceInput 文本扫描（BUI label + parent 兄弟 input）与委托同步
+    const sibInput = { tagName: 'INPUT', type: 'checkbox', checked: true };
+    const buiLabel = {
+      tagName: 'LABEL',
+      textContent: '音量均衡',
+      querySelector: () => null,
+      parentElement: {
+        querySelectorAll: (s) => (s === 'input' ? [sibInput] : []),
+        querySelector: (s) => (s === 'input[type="checkbox"]' ? sibInput : null)
+      }
+    };
+    const scanDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/video/BV1scan/', search: '' });
+    scanDoc.selectors.set(
+      '.bpx-player-ctrl-setting-more-content label, .bpx-player-ctrl-setting-others-content label, .bpx-player-ctrl-setting-box .bui-switch, .bpx-player-ctrl-setting-box .bui-checkbox, .bpx-player-ctrl-setting-more-content [class*="setting-"], .bpx-player-ctrl-setting-others-content [class*="setting-"]',
+      [buiLabel]
+    );
+    check(
+      'findVolumeBalanceInput 扫描定位 BUI 兄弟 checkbox',
+      rx.findVolumeBalanceInput(scanDoc) === sibInput
+    );
+    rx.syncPlayerUx({ volumeBalance: 'off' }, { doc: scanDoc, loc: scanDoc.location });
+    sibInput.checked = true;
+    scanDoc.dispatch('change', { target: sibInput, isTrusted: true });
+    check('文档委托 change 同步懒渲染音量均衡开关', rxGm.get('b.volumeBalance') === 'on');
+    rx.resetPlayerUxForTest();
+
+    // 5. forceLayoutSwitch：首屏尊重已有 web/full，运行期热切 wide→web，绝不打断 full/mini
+    let curScreen = 'web';
+    let lWebClicks = 0;
+    let lWideClicks = 0;
+    const layDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/video/BV1lay/', search: '' });
+    layDoc.selectors.set('.bpx-player-container', { getAttribute: () => curScreen });
+    layDoc.selectors.set('.bpx-player-ctrl-web', { click: () => lWebClicks++ });
+    layDoc.selectors.set('.bpx-player-ctrl-wide', { click: () => lWideClicks++ });
+    rx.syncPlayerUx({ playerLayout: 'wide' }, { doc: layDoc, loc: layDoc.location });
+    check('首屏已有 web 时不强行切换', lWideClicks === 0 && lWebClicks === 0);
+    rx.syncPlayerUx({ playerLayout: 'web' }, { doc: layDoc, loc: layDoc.location });
+    check('运行期热切已在目标模式时不重复点击', lWebClicks === 0);
+    curScreen = 'wide';
+    rx.syncPlayerUx({ playerLayout: 'off' }, { doc: layDoc, loc: layDoc.location });
+    rx.syncPlayerUx({ playerLayout: 'web' }, { doc: layDoc, loc: layDoc.location });
+    check('运行期热切 wide→web 点击网页全屏按钮', lWebClicks === 1);
+    curScreen = 'full';
+    rx.syncPlayerUx({ playerLayout: 'wide' }, { doc: layDoc, loc: layDoc.location });
+    curScreen = 'mini';
+    rx.syncPlayerUx({ playerLayout: 'web' }, { doc: layDoc, loc: layDoc.location });
+    check('运行期切换绝不打断 full / mini 状态', lWideClicks === 0 && lWebClicks === 1);
+    rx.resetPlayerUxForTest();
+
+    // 6. scheduleCancelEnding 跳过隐藏按钮并在 autoNext=default 时停止
+    let hiddenCancelClicks = 0;
+    const cDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/video/BV1can/', search: '' });
+    const cVideo = {
+      videoWidth: 1280,
+      videoHeight: 720,
+      duration: 10,
+      currentTime: 10,
+      ended: true,
+      _ev: {},
+      addEventListener(t, fn) {
+        this._ev[t] = fn;
+      }
+    };
+    cDoc.selectors.set('video', cVideo);
+    cDoc.selectors.set('.bpx-player-ending-related-item-cancel', {
+      style: { display: 'none' },
+      click: () => hiddenCancelClicks++
+    });
+    rx.syncPlayerUx({ autoNext: 'off' }, { doc: cDoc, loc: cDoc.location });
+    if (cVideo._ev.ended) cVideo._ev.ended();
+    check('scheduleCancelEnding 不误点隐藏的取消按钮', hiddenCancelClicks === 0);
+    rx.resetPlayerUxForTest();
+
+    // 7. Shadow DOM composedPath() 可编辑检测拦截快捷键
+    const shDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/video/BV1sh/', search: '' });
+    const shVideo = {
+      videoWidth: 1280,
+      videoHeight: 720,
+      duration: 100,
+      currentTime: 10,
+      playbackRate: 1,
+      paused: true,
+      addEventListener() {}
+    };
+    shDoc.selectors.set('video', shVideo);
+    rx.syncPlayerUx({ playerHotkeys: true }, { doc: shDoc, loc: shDoc.location });
+    shDoc.dispatch('keydown', {
+      key: '.',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      target: { tagName: 'BILI-COMMENTS' },
+      composedPath: () => [{ tagName: 'TEXTAREA' }, { tagName: 'BILI-COMMENTS' }],
+      preventDefault() {}
+    });
+    check('Shadow DOM 输入框打字不触发帧步进快捷键', shVideo.currentTime === 10);
+    rx.resetPlayerUxForTest();
+
+    // 8. 长按 ArrowRight 临时倍速不覆盖已存倍速
+    rxGm.set('b.savedSpeed', 1.5);
+    const spDoc = makeFakeDoc({ hostname: 'www.bilibili.com', pathname: '/video/BV1sp/', search: '' });
+    const spVideo = {
+      videoWidth: 1280,
+      videoHeight: 720,
+      duration: 100,
+      currentTime: 10,
+      playbackRate: 1,
+      _ev: {},
+      addEventListener(t, fn) {
+        this._ev[t] = fn;
+      }
+    };
+    spDoc.selectors.set('video', spVideo);
+    rx.syncPlayerUx({ rememberSpeed: true }, { doc: spDoc, loc: spDoc.location });
+    const origNow = Date.now;
+    const baseNow = origNow();
+    Date.now = () => baseNow + 5000;
+    try {
+      spDoc.dispatch('keydown', { key: 'ArrowRight', repeat: true, target: { tagName: 'DIV' } });
+      spVideo.playbackRate = 2;
+      if (spVideo._ev.ratechange) spVideo._ev.ratechange();
+      spDoc.dispatch('keyup', { key: 'ArrowRight' });
+      spVideo.playbackRate = 1;
+      if (spVideo._ev.ratechange) spVideo._ev.ratechange();
+    } finally {
+      Date.now = origNow;
+    }
+    check(
+      '长按 ArrowRight 临时倍速不覆盖 savedSpeed',
+      rxGm.get('b.savedSpeed') === 1.5,
+      rxGm.get('b.savedSpeed')
+    );
+    rx.resetPlayerUxForTest();
+  }
 }
 
 console.log('\n[5] 加密备份 roundtrip（增强设置）');
@@ -659,6 +1056,7 @@ console.log('\n[5] 加密备份 roundtrip（增强设置）');
   gm.set('b.noMiniPlayer', true);
   gm.set('b.skipCharge', true);
   gm.set('b.autoNext', 'list');
+  gm.set('b.volumeBalance', 'off');
   gm.set('b.showIpLocation', true);
   gm.set('b.feedMode', 'anon');
 
@@ -677,6 +1075,7 @@ console.log('\n[5] 加密备份 roundtrip（增强设置）');
       gm.get('b.noMiniPlayer') === true &&
       gm.get('b.skipCharge') === true &&
       gm.get('b.autoNext') === 'list' &&
+      gm.get('b.volumeBalance') === 'off' &&
       gm.get('b.showIpLocation') === true &&
       gm.get('b.feedMode') === 'anon'
   );
@@ -687,22 +1086,36 @@ console.log('\n[5] 加密备份 roundtrip（增强设置）');
   const badEnc = await bakMod.encryptBackup(
     {
       accounts: [],
-      settings: { playerLayout: 'bogus', savedSpeed: 99, autoNext: 'bad', feedMode: 'invalid' }
+      settings: {
+        playerLayout: 'bogus',
+        savedSpeed: 99,
+        autoNext: 'bad',
+        volumeBalance: 'nope',
+        feedMode: 'invalid'
+      }
     },
     '1234'
   );
   gm.set('b.playerLayout', 'wide');
   gm.set('b.savedSpeed', 1.5);
   gm.set('b.autoNext', 'list');
+  gm.set('b.volumeBalance', 'off');
   gm.set('b.feedMode', 'anon');
   await mod.importEncryptedBackup(badEnc, '1234', { applySettings: true });
   check(
-    '备份导入拒绝非法 playerLayout / autoNext / feedMode 与越界 savedSpeed',
+    '备份导入拒绝非法 playerLayout / autoNext / volumeBalance / feedMode 与越界 savedSpeed',
     gm.get('b.playerLayout') === 'wide' &&
       gm.get('b.savedSpeed') === 1.5 &&
       gm.get('b.autoNext') === 'list' &&
+      gm.get('b.volumeBalance') === 'off' &&
       gm.get('b.feedMode') === 'anon',
-    [gm.get('b.playerLayout'), gm.get('b.savedSpeed'), gm.get('b.autoNext'), gm.get('b.feedMode')]
+    [
+      gm.get('b.playerLayout'),
+      gm.get('b.savedSpeed'),
+      gm.get('b.autoNext'),
+      gm.get('b.volumeBalance'),
+      gm.get('b.feedMode')
+    ]
   );
 }
 

@@ -88,8 +88,15 @@ function boot() {
     refreshPanel();
   });
   try {
-    initFeatures();
+    initFeatures(() => refreshPanel());
   } catch (e) {}
+
+  const initialConfigReady = store.isEnabled() && hasCookie();
+  if (initialConfigReady) {
+    try {
+      sessionStorage.removeItem('bili-vip:auto-reload:' + location.pathname + location.search);
+    } catch (e) {}
+  }
 
   const warmMixin = () => {
     ensureMixinKey().then((k) => {
@@ -106,7 +113,7 @@ function boot() {
       /* 自愈失败不影响播放 */
     }
   };
-  if (store.isEnabled() && hasCookie()) {
+  if (initialConfigReady) {
     // 池子迁移或读取后同步补推一次，确保钩子与最新存储一致
     pushConfig(liveConfig());
     warmMixin();

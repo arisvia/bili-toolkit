@@ -4,6 +4,7 @@ import {
   BORROW_SCOPES,
   PLAYER_LAYOUTS,
   AUTO_NEXT_MODES,
+  VOLUME_BALANCE_MODES,
   FEED_MODES,
   QUALITY_PRESETS,
   LIVE_QN_PRESETS,
@@ -830,6 +831,7 @@ export async function exportEncryptedBackup(password) {
       noMiniPlayer: store.isNoMiniPlayer(),
       skipCharge: store.isSkipCharge(),
       autoNext: store.getAutoNext(),
+      volumeBalance: store.getVolumeBalance(),
       showIpLocation: store.isShowIpLocation(),
       feedMode: store.getFeedMode()
     }
@@ -915,6 +917,8 @@ export async function importEncryptedBackup(rawText, password, opts = {}) {
     if (typeof s.noMiniPlayer === 'boolean') store.setNoMiniPlayer(s.noMiniPlayer);
     if (typeof s.skipCharge === 'boolean') store.setSkipCharge(s.skipCharge);
     if (typeof s.autoNext === 'string' && AUTO_NEXT_MODES.includes(s.autoNext)) store.setAutoNext(s.autoNext);
+    if (typeof s.volumeBalance === 'string' && VOLUME_BALANCE_MODES.includes(s.volumeBalance))
+      store.setVolumeBalance(s.volumeBalance);
     if (typeof s.showIpLocation === 'boolean') store.setShowIpLocation(s.showIpLocation);
     if (typeof s.feedMode === 'string' && FEED_MODES.includes(s.feedMode)) store.setFeedMode(s.feedMode);
   }

@@ -126,11 +126,18 @@ export const TEXT = {
       web: '网页全屏'
     },
     autoNextLabel: '自动连播',
-    autoNextTip: '仅连播分P：关闭推荐连播、保留合集/分P自动切集；播完暂停：全部视频播完即停',
+    autoNextTip: '仅连播分P：末P自动停、不跳推荐；播完暂停：全部播完即停（与播放器设置双向同步）',
     autoNextModes: {
       default: '默认',
       list: '仅连播分P',
       off: '播完暂停'
+    },
+    volumeBalanceLabel: '音量均衡',
+    volumeBalanceTip: '与播放器「更多播放设置 → 音量均衡」双向同步；关闭可避免自动切 P 后音量变小发闷',
+    volumeBalanceModes: {
+      default: '默认',
+      off: '关',
+      on: '开'
     },
     rememberSpeed: '记忆与扩展倍速',
     rememberSpeedTip: '记住播放倍速并扩展 2.5x / 3.0x / 4.0x 菜单档位',

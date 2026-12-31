@@ -6,6 +6,7 @@ import {
   BORROW_SCOPES,
   PLAYER_LAYOUTS,
   AUTO_NEXT_MODES,
+  VOLUME_BALANCE_MODES,
   FEED_MODES,
   AUDIO_PREFS,
   CDN_MODES
@@ -428,7 +429,10 @@ function buildPanel(panel) {
     const applySettings = confirm(TEXT.backup.importApplySettings);
     try {
       const res = await importEncryptedBackup(raw, pwd, { applySettings });
-      if (applySettings && syncControls) syncControls();
+      if (applySettings) {
+        syncFeatures();
+        if (syncControls) syncControls();
+      }
       if (syncHeaderPower) syncHeaderPower();
       renderPool();
       dock.renderDot();
@@ -533,6 +537,18 @@ function buildPanel(panel) {
     }
   );
   enhPlayerSec.appendChild(row(TEXT.enhance.autoNextLabel, autoNextSeg, TEXT.enhance.autoNextTip));
+
+  const volumeBalanceSeg = segmented(
+    VOLUME_BALANCE_MODES.map((k) => ({ value: k, label: TEXT.enhance.volumeBalanceModes[k] })),
+    store.getVolumeBalance(),
+    (v) => {
+      store.setVolumeBalance(v);
+      syncFeatures();
+    }
+  );
+  enhPlayerSec.appendChild(
+    row(TEXT.enhance.volumeBalanceLabel, volumeBalanceSeg, TEXT.enhance.volumeBalanceTip)
+  );
 
   const enhPlayerGrid = el('div', 'chip-grid');
   enhPlayerGrid.style.marginTop = '8px';
@@ -683,6 +699,7 @@ function buildPanel(panel) {
     quickSwitchChip.update(store.isQuickSwitch());
     layoutSeg.update(store.getPlayerLayout());
     autoNextSeg.update(store.getAutoNext());
+    volumeBalanceSeg.update(store.getVolumeBalance());
     rememberSpeedChip.update(store.isRememberSpeed());
     hotkeysChip.update(store.isPlayerHotkeys());
     noMiniChip.update(store.isNoMiniPlayer());
@@ -1629,10 +1646,29 @@ function toggle(force) {
   dock.renderDot();
 }
 
-function isEditableTarget(elNode) {
+function isEditableNode(elNode) {
   if (!elNode) return false;
-  const tag = (elNode.tagName || '').toUpperCase();
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!elNode.isContentEditable;
+  const tag = String(elNode.tagName || '').toUpperCase();
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    !!elNode.isContentEditable ||
+    (typeof elNode.getAttribute === 'function' && elNode.getAttribute('role') === 'textbox')
+  );
+}
+
+function isEditableEvent(e) {
+  if (!e) return false;
+  if (typeof e.composedPath === 'function') {
+    const path = e.composedPath();
+    if (Array.isArray(path)) {
+      for (const n of path) {
+        if (isEditableNode(n)) return true;
+      }
+    }
+  }
+  return isEditableNode(e.target);
 }
 
 export function mountPanel() {
@@ -1710,7 +1746,7 @@ export function mountPanel() {
         !e.ctrlKey &&
         !e.metaKey &&
         String(e.key || '').toLowerCase() === 'b' &&
-        !isEditableTarget(e.target)
+        !isEditableEvent(e)
       ) {
         e.preventDefault();
         toggle();

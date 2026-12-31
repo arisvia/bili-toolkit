@@ -1,7 +1,7 @@
 /**
  * GM_* 存储封装：扁平设置键 + 单个嵌套账号池键 `b.accounts`（旧版单账号键仅作迁移与镜像）。
  */
-import { DEFAULTS, PLAYER_LAYOUTS, AUTO_NEXT_MODES, FEED_MODES } from '../config.js';
+import { DEFAULTS, PLAYER_LAYOUTS, AUTO_NEXT_MODES, VOLUME_BALANCE_MODES, FEED_MODES } from '../config.js';
 
 const KEYS = {
   enabled: 'b.enabled',
@@ -27,6 +27,7 @@ const KEYS = {
   noMiniPlayer: 'b.noMiniPlayer',
   skipCharge: 'b.skipCharge',
   autoNext: 'b.autoNext',
+  volumeBalance: 'b.volumeBalance',
   showIpLocation: 'b.showIpLocation',
   feedMode: 'b.feedMode',
   cacheTtlMs: 'b.cacheTtlMs',
@@ -72,6 +73,7 @@ export const FEATURE_SYNC_KEYS = [
   KEYS.noMiniPlayer,
   KEYS.skipCharge,
   KEYS.autoNext,
+  KEYS.volumeBalance,
   KEYS.showIpLocation,
   KEYS.feedMode
 ];
@@ -192,6 +194,15 @@ export const store = {
   setAutoNext: (v) => {
     const next = String(v || 'default');
     write(KEYS.autoNext, AUTO_NEXT_MODES.includes(next) ? next : 'default');
+  },
+
+  getVolumeBalance: () => {
+    const v = String(read(KEYS.volumeBalance, DEFAULTS.volumeBalance) || 'default');
+    return VOLUME_BALANCE_MODES.includes(v) ? v : 'default';
+  },
+  setVolumeBalance: (v) => {
+    const next = String(v || 'default');
+    write(KEYS.volumeBalance, VOLUME_BALANCE_MODES.includes(next) ? next : 'default');
   },
 
   isShowIpLocation: () => readBool(KEYS.showIpLocation, DEFAULTS.showIpLocation),
