@@ -255,6 +255,8 @@ export const TEXT = {
       rechecking: '重新探测中…',
       recheckingAll: '正在批量重探…',
       recheckAllDone: '全部重探完成：',
+      recheckDrifted: '（浏览器已轮换，本次仅测池内旧凭据，请粘贴或扫码更新）',
+      recheckAllDrifted: '（有账号浏览器已轮换且无法读取 HttpOnly，建议手动更新）',
       renamed: '已改名'
     }
   },

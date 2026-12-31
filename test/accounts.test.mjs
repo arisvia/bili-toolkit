@@ -2055,6 +2055,124 @@ console.log('\n[42] 同号凭据轮换同步、切号/软登出前落盘及不�
   );
 }
 
+console.log('\n[43] 同号轮换后 checkedAt 自动刷新、重探前先同步新凭据与漂移提示');
+{
+  const A_OLD = 'SESSDATA=a-old-43; DedeUserID=111; bili_jct=a-csrf-43';
+  const ctx = makeContext(
+    seedPool([acc('idA', A_OLD, { mid: '111', uname: 'A', vipStatus: 0, checkedAt: 1000 })], {
+      activeId: 'idA'
+    })
+  );
+  let poolWrites = 0;
+  const origSetValue = ctx.GM_setValue;
+  ctx.GM_setValue = (k, v) => {
+    if (k === 'b.accounts') poolWrites++;
+    return origSetValue(k, v);
+  };
+  ctx.document.cookie = 'DedeUserID=111; bili_jct=a-new-csrf-43';
+  ctx.__browserCookies.set('SESSDATA', { value: 'a-new-sess-43', domain: '.bilibili.com', httpOnly: true });
+  ctx.__browserCookies.set('bili_jct', { value: 'a-new-csrf-43', domain: '.bilibili.com' });
+  ctx.__browserCookies.set('DedeUserID', { value: '111', domain: '.bilibili.com' });
+  ctx.GM_xmlhttpRequest = (opts) => {
+    opts.onload({
+      status: 200,
+      responseText: JSON.stringify({ code: 0, data: { mid: 111, uname: 'A', vipStatus: 0 } }),
+      responseHeaders: ''
+    });
+  };
+  const sw = await load('src/core/switcher.js', ctx);
+  const accApi = await load('src/core/accounts.js', ctx);
+
+  // 1) syncBrowserSessionToPool 将 checkedAt 置 0 后，overviewAsync 即使资料未变也会刷回新鲜 checkedAt
+  const sr = await sw.syncBrowserSessionToPool();
+  const afterSyncOnly = accApi.list().find((a) => a.mid === '111');
+  check(
+    'syncBrowserSessionToPool 轮换后 checkedAt 归零',
+    sr.synced === true && afterSyncOnly.checkedAt === 0
+  );
+  const ov1 = await sw.overviewAsync();
+  const row1 = ov1.rows.find((r) => r.mid === '111');
+  check(
+    'overviewAsync 复核同份 SESSDATA 后刷新 checkedAt 并清除 stale',
+    row1 && row1.checkedAt > 0 && row1.stale === false,
+    row1
+  );
+  poolWrites = 0;
+  await sw.overviewAsync();
+  check('checkedAt 已新鲜且资料未变时 overviewAsync 零写入', poolWrites === 0, poolWrites);
+
+  // 2) 超过 24h 的 stale 账号在同号 SESSDATA 一致时，overviewAsync 直接刷新 checkedAt
+  const pStale = accApi.pool();
+  pStale.accounts[0].checkedAt = Date.now() - 25 * 60 * 60 * 1000;
+  accApi.savePool(pStale);
+  const ov2 = await sw.overviewAsync();
+  const row2 = ov2.rows.find((r) => r.mid === '111');
+  check('超 24h stale 账号经 overviewAsync 自动刷新 checkedAt', row2 && row2.stale === false, row2);
+
+  // 3) 手动 reprobe(oldId)：浏览器轮换且可读 HttpOnly 时先同步新凭据并用新 id 探测
+  const oldId = accApi.list().find((a) => a.mid === '111').id;
+  ctx.document.cookie = 'DedeUserID=111; bili_jct=a-rot-reprobe-csrf';
+  ctx.__browserCookies.set('SESSDATA', {
+    value: 'a-rot-reprobe-sess',
+    domain: '.bilibili.com',
+    httpOnly: true
+  });
+  ctx.__browserCookies.set('bili_jct', { value: 'a-rot-reprobe-csrf', domain: '.bilibili.com' });
+  const rRep = await sw.reprobe(oldId);
+  const newAcc = accApi.list().find((a) => a.mid === '111');
+  check(
+    'reprobe(oldId) 先同步浏览器新凭据并用新 id 探测成功',
+    rRep.ok === true &&
+      rRep.synced === true &&
+      rRep.id === newAcc.id &&
+      newAcc.id !== oldId &&
+      newAcc.cookie.includes('a-rot-reprobe-sess'),
+    { rRep, oldId, newId: newAcc && newAcc.id, cookie: newAcc && newAcc.cookie }
+  );
+
+  // 4) 不可读 HttpOnly 且 bili_jct 漂移时，reprobe / reprobeAll 标记 drifted 且不覆盖旧凭据
+  const ctxBlind = makeContext(
+    seedPool(
+      [
+        acc('idA', A_OLD, { mid: '111', uname: 'A', vipStatus: 0 }),
+        acc('idB', B_COOKIE, { mid: '222', uname: 'B', vipStatus: 1 })
+      ],
+      { activeId: 'idA' }
+    )
+  );
+  ctxBlind.document.cookie = 'DedeUserID=111; bili_jct=a-drifted-43';
+  ctxBlind.GM.cookie.list = (_d, cb) => cb([], null);
+  ctxBlind.GM_xmlhttpRequest = (opts) => {
+    const isB = String((opts.headers && opts.headers.Cookie) || opts.cookie || '').includes('b-sess');
+    opts.onload({
+      status: 200,
+      responseText: JSON.stringify({
+        code: 0,
+        data: isB ? { mid: 222, uname: 'B', vipStatus: 1 } : { mid: 111, uname: 'A', vipStatus: 0 }
+      }),
+      responseHeaders: ''
+    });
+  };
+  const swBlind = await load('src/core/switcher.js', ctxBlind);
+  const accBlind = await load('src/core/accounts.js', ctxBlind);
+  const rBlind = await swBlind.reprobe('idA');
+  const steps = [];
+  const allBlind = await swBlind.reprobeAll((s) => steps.push(s));
+  const storedBlind = accBlind.list().find((a) => a.mid === '111');
+  check(
+    '不可读 HttpOnly 漂移时 reprobe 标记 drifted=true 且保留池内旧凭据',
+    rBlind.ok === true && rBlind.drifted === true && storedBlind.cookie.includes('a-old-43'),
+    { rBlind, cookie: storedBlind && storedBlind.cookie }
+  );
+  check(
+    '不可读 HttpOnly 漂移时 reprobeAll 返回 driftedCount=1 且透传 step.drifted',
+    allBlind.driftedCount === 1 &&
+      steps.some((s) => s.account.id === 'idA' && s.drifted === true) &&
+      steps.some((s) => s.account.id === 'idB' && s.drifted === false),
+    { allBlind, steps }
+  );
+}
+
 if (failed) {
   console.error(`\x1b[31m${failed} 项失败\x1b[0m`);
   process.exit(1);

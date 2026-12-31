@@ -331,8 +331,9 @@ function buildPanel(panel) {
       renderPool();
       dock.renderDot();
       say(
-        `${TEXT.pool.states.recheckAllDone}${res.okCount}/${res.total}`,
-        res.failCount ? '#e6a23c' : '#00a396'
+        `${TEXT.pool.states.recheckAllDone}${res.okCount}/${res.total}` +
+          (res.driftedCount ? TEXT.pool.states.recheckAllDrifted : ''),
+        res.failCount || res.driftedCount ? '#e6a23c' : '#00a396'
       );
     },
     { className: 'act xs', title: TEXT.pool.states.recheckAllTip }
@@ -802,7 +803,8 @@ function buildPanel(panel) {
       '#' +
       rows
         .map(
-          (r) => `${r.id}:${r.isActive}:${r.isBorrow}:${r.vip}:${r.invalid}:${r.uname}:${r.face}:${r.label}`
+          (r) =>
+            `${r.id}:${r.isActive}:${r.isBorrow}:${r.vip}:${r.invalid}:${r.stale}:${!!r.checkedAt}:${r.uname}:${r.face}:${r.label}`
         )
         .join('|')
     );
@@ -1077,10 +1079,11 @@ function buildPanel(panel) {
     say(TEXT.pool.states.rechecking, 'var(--fg)');
     const r = await reprobe(id);
     const after = overview();
-    const afterRow = after.rows.find((x) => x.id === id);
+    const afterRow = after.rows.find((x) => x.id === (r.id || id));
     if (
       r.ok &&
-      (after.borrowId !== before.borrowId ||
+      (r.synced ||
+        after.borrowId !== before.borrowId ||
         (beforeRow && afterRow && (beforeRow.vip !== afterRow.vip || beforeRow.invalid !== afterRow.invalid)))
     ) {
       afterChange(true);
@@ -1088,14 +1091,16 @@ function buildPanel(panel) {
     renderPool();
     dock.renderDot();
     if (r.ok) {
-      say(
-        '✅ ' +
-          (r.account.uname || '?') +
-          ' · ' +
-          (r.account.vipStatus === 1 ? TEXT.pool.labels.vip : TEXT.pool.labels.plain),
-        r.account.vipStatus === 1 ? '#00a396' : '#e6a23c'
-      );
-    } else say('❌ ' + r.reason, '#f56c6c');
+      const label = r.account.vipStatus === 1 ? TEXT.pool.labels.vip : TEXT.pool.labels.plain;
+      if (r.drifted) {
+        say('⚠ ' + (r.account.uname || '?') + ' · ' + label + TEXT.pool.states.recheckDrifted, '#e6a23c');
+      } else {
+        say(
+          '✅ ' + (r.account.uname || '?') + ' · ' + label,
+          r.account.vipStatus === 1 ? '#00a396' : '#e6a23c'
+        );
+      }
+    } else say('❌ ' + r.reason + (r.drifted ? TEXT.pool.states.recheckDrifted : ''), '#f56c6c');
   };
 
   const doBorrow = (id) => {

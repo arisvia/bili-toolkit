@@ -309,29 +309,51 @@ export async function testAccount(cookieInput) {
 
 /** 重探某个账号的会员状态（不传 id 则探当前借用源） */
 export async function reprobe(id) {
-  const r = await probeAccount(id);
+  let targetId = id || borrowAccountId();
+  const targetAcc = targetId ? byId(targetId) : null;
+  const docMid = readCookieMid();
+  let synced = false;
+  let drifted = false;
+  if (targetAcc && docMid && targetAcc.mid && String(targetAcc.mid) === docMid) {
+    const syncRes = await syncBrowserSessionToPool().catch(() => null);
+    if (syncRes && syncRes.synced && syncRes.id) {
+      targetId = syncRes.id;
+      synced = true;
+    } else if (syncRes && syncRes.drifted) {
+      drifted = true;
+    }
+  }
+  const r = await probeAccount(targetId);
+  if (synced) r.synced = true;
+  if (drifted) r.drifted = true;
   if (r.ok) syncLegacyMirror();
   return r;
 }
 
 /** 串行节流重探池内全部账号，避免瞬时并发触发风控 */
 export async function reprobeAll(onStep) {
+  const syncRes = await syncBrowserSessionToPool().catch(() => null);
+  const driftedId = syncRes && syncRes.drifted ? syncRes.accountId : '';
   const all = list();
   let okCount = 0;
   let failCount = 0;
+  let driftedCount = 0;
   for (let i = 0; i < all.length; i++) {
     const acc = all[i];
+    const isDrifted = !!driftedId && acc.id === driftedId;
+    if (isDrifted) driftedCount++;
     const r = await probeAccount(acc.id);
     if (r.ok) okCount++;
     else failCount++;
-    if (typeof onStep === 'function') onStep({ index: i + 1, total: all.length, ok: r.ok, account: acc });
+    if (typeof onStep === 'function')
+      onStep({ index: i + 1, total: all.length, ok: r.ok, drifted: isDrifted, account: acc });
     if (i < all.length - 1) {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
   syncLegacyMirror();
   afterSwitch();
-  return { total: all.length, okCount, failCount };
+  return { total: all.length, okCount, failCount, driftedCount };
 }
 
 /* ------------------------------------------------------------------ *
@@ -634,8 +656,8 @@ function syncBrowserCredsIntoPool(acc, who, bc) {
         markProbed(res.id, who);
         changed = true;
       }
-    } else if (!sessChanged && acc.invalid) {
-      // 同一份 SESSDATA 刚经 nav 证实已登录，清除失效标记
+    } else if (!sessChanged && (acc.invalid || !acc.checkedAt || needsProbe(acc))) {
+      // 同一份 SESSDATA 刚经 nav 证实已登录，清除失效标记或刷新探测时间（零额外请求）
       markProbed(acc.id, who);
       changed = true;
     }
